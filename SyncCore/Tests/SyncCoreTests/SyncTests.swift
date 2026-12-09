@@ -1,0 +1,207 @@
+import XCTest
+@testable import SyncCore
+
+final class SyncTests: XCTestCase {
+    func world() throws -> World {
+        let w = World(try Fixture.make(bar: [Fixture.leaf("One", "https://one.example"), Fixture.leaf("Two", "https://two.example/"), Fixture.list("Dev", [Fixture.leaf("Git", "https://git.example/")])]))
+        try w.sync(.init(firstSync: .merge))
+        XCTAssertEqual(w.s, w.c)
+        return w
+    }
+
+    func testChromeEditsReachSafariWithJournal() throws {
+        let w = try world()
+        let one = w.chromeID("One"), two = w.chromeID("Two"), dev = w.chromeID("Dev")
+        _ = w.chrome.apply([
+            Op(verb: .create, ref: "new:x", kind: .bookmark, parent: dev, title: "New", url: "https://new.example/"),
+            Op(verb: .update, ref: one, kind: .bookmark, title: "Uno", url: "https://uno.example/"),
+            Op(verb: .delete, ref: two, kind: .bookmark),
+        ])
+        try w.sync()
+        XCTAssertEqual(w.s, w.c)
+        XCTAssertEqual(w.safari.journal.map { $0["Type"] as! String }.sorted(), ["Add", "Delete", "Modify"])
+        XCTAssertEqual(try w.safari.snapshot().pendingUploads, 3)
+        let del = w.safari.journal.first { $0["Type"] as? String == "Delete" }!
+        XCTAssertNotNil(del["BookmarkServerID"]); XCTAssertNotNil(del["DeletedBookmarkSyncData"])
+        XCTAssertTrue(try w.sync().isEmpty)
+    }
+
+    func testSafariEditsReachChrome() throws {
+        let w = try world()
+        try w.safari.edit([
+            Op(verb: .move, ref: w.safariID("Git"), kind: .bookmark, parent: RootRef.bar, after: w.safariID("One")),
+            Op(verb: .delete, ref: w.safariID("Dev"), kind: .folder),
+            Op(verb: .create, ref: "new:f", kind: .folder, parent: RootRef.other, title: "Top"),
+            Op(verb: .create, ref: "new:g", kind: .bookmark, parent: "new:f", title: "In", url: "https://in.example/"),
+        ])
+        try w.sync()
+        XCTAssertEqual(w.s, w.c)
+        XCTAssertEqual(w.c, ["root:bar", "  One|https://one.example/", "  Git|https://git.example/", "  Two|https://two.example/", "root:other", "  Top|folder", "    In|https://in.example/"])
+    }
+
+    func testMoveIsOneJournaledMoveNotADelete() throws {
+        let w = try world()
+        let one = w.chromeID("One")
+        w.chrome.detach(one); w.chrome.place(one, w.chromeID("Dev"), after: nil)
+        try w.sync()
+        XCTAssertEqual(w.safari.journal.count, 1)
+        XCTAssertEqual(w.safari.journal[0]["Type"] as? String, "Modify")
+        XCTAssertEqual(w.safari.journal[0]["IsMove"] as? Bool, true)
+    }
+
+    func testEditBeatsDeleteAndAddKeepsDeletedFolder() throws {
+        let w = try world()
+        _ = w.chrome.apply([Op(verb: .delete, ref: w.chromeID("One"), kind: .bookmark), Op(verb: .delete, ref: w.chromeID("Git"), kind: .bookmark), Op(verb: .delete, ref: w.chromeID("Dev"), kind: .folder)])
+        try w.safari.edit([
+            Op(verb: .update, ref: w.safariID("One"), kind: .bookmark, title: "Edited", url: "https://one.example"),
+            Op(verb: .create, ref: "new:n", kind: .bookmark, parent: w.safariID("Dev"), title: "Fresh", url: "https://fresh.example/"),
+        ])
+        try w.sync()
+        XCTAssertEqual(w.s, w.c)
+        XCTAssertEqual(w.c, ["root:bar", "  Edited|https://one.example/", "  Two|https://two.example/", "  Dev|folder", "    Fresh|https://fresh.example/", "root:other"])
+    }
+
+    func testFirstSyncModes() throws {
+        for mode in FirstSync.allCases {
+            let w = World(try Fixture.make(bar: [Fixture.leaf("A", "https://a.example/"), Fixture.leaf("B", "https://b.example/")]))
+            _ = w.chrome.apply([
+                Op(verb: .create, ref: "new:c", kind: .bookmark, parent: RootRef.bar, title: "C", url: "https://c.example/"),
+                Op(verb: .create, ref: "new:a", kind: .bookmark, parent: RootRef.other, title: "A", url: "https://a.example/"),
+            ])
+            let s = w.s, c = w.c
+            try w.sync(.init(firstSync: mode))
+            XCTAssertEqual(w.s, w.c)
+            switch mode {
+            case .keepSafari: XCTAssertEqual(w.c, s)
+            case .keepChrome: XCTAssertEqual(w.s, c)
+            case .merge: XCTAssertEqual(w.c.filter { $0.contains("|") }.count, 3, "A must not be duplicated")
+            }
+        }
+    }
+
+    func testReissuedIDsAreNotDeletions() throws {
+        let w = try world()
+        let fresh = FakeChrome(); fresh.next = 9000
+        func copy(_ from: String, _ to: String) {
+            var prev: String?
+            for id in w.chrome.tree.children[from]! {
+                let n = w.chrome.tree.nodes[id]!
+                prev = fresh.apply([Op(verb: .create, ref: "new:t", kind: n.kind, parent: to, after: prev, title: n.title, url: n.url)])[0].id
+                if n.kind == .folder { copy(id, prev!) }
+            }
+        }
+        RootRef.all.forEach { copy($0, $0) }
+        w.chrome.tree = fresh.tree
+        XCTAssertTrue(try w.sync().isEmpty)
+        XCTAssertTrue(try w.sync().isEmpty)
+    }
+
+    func testRefusedURLStaysInSafari() throws {
+        let w = try world()
+        try w.safari.edit([Op(verb: .create, ref: "new:b", kind: .bookmark, parent: RootRef.bar, title: "Odd", url: "bad:thing")])
+        for _ in 0..<3 { try w.sync() }
+        XCTAssertTrue(try w.sync().isEmpty)
+        XCTAssertNoThrow(w.safariID("Odd"))
+    }
+
+    func testRestoreDeletions() throws {
+        let w = try world(), before = w.s
+        w.chrome.tree = FlatTree()
+        XCTAssertEqual(Merger.merge(base: w.base, safari: try w.safari.snapshot().tree, chrome: w.chrome.tree).deletions(on: .safari), 3)
+        try w.sync(.init(restoreDeletions: true))
+        XCTAssertEqual(w.s, before); XCTAssertEqual(w.c, before)
+    }
+
+    func testSafariSystemFoldersAreUntouched() throws {
+        let w = World(try Fixture.make(bar: [], menu: [Fixture.leaf("M", "https://m.example/")], other: [Fixture.leaf("T", "https://t.example/")]))
+        try w.sync(.init(firstSync: .merge))
+        XCTAssertFalse(w.c.contains { $0.contains("later") })
+        XCTAssertTrue(w.c.contains("  Bookmarks Menu|folder"))
+        _ = w.chrome.apply([Op(verb: .create, ref: "new:z", kind: .bookmark, parent: RootRef.other, title: "Z", url: "https://z.example/"),
+                            Op(verb: .delete, ref: w.chromeID("M"), kind: .bookmark), Op(verb: .delete, ref: w.chromeID("Bookmarks Menu"), kind: .folder)])
+        try w.sync(); try w.sync()
+        XCTAssertEqual(w.s, w.c)
+        XCTAssertEqual((w.safari.plist["Children"] as! [NSDictionary]).map { $0["Title"] as? String }, ["History", "BookmarksBar", "BookmarksMenu", "com.apple.ReadingList", nil, nil])
+    }
+
+    func testStoreRefusesStaleLockedMigratingAndForeignFiles() throws {
+        let s = try Fixture.make(bar: [Fixture.leaf("A", "https://a.example/")])
+        let op = Op(verb: .create, ref: "new:b", kind: .bookmark, parent: RootRef.bar, title: "B", url: "https://b.example/")
+        XCTAssertThrowsError(try s.apply([op], expecting: "stale") { _ in }) { XCTAssertEqual($0 as? SafariError, .changedUnderneath) }
+        let lock = s.url.deletingLastPathComponent().appending(path: "lock")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lock.path), "lock must be released on failure")
+        try FileManager.default.createDirectory(at: lock, withIntermediateDirectories: false)
+        XCTAssertThrowsError(try s.edit([op])) { XCTAssertEqual($0 as? SafariError, .busy) }
+        try FileManager.default.removeItem(at: lock)
+        XCTAssertThrowsError(try Fixture.make(state: 1).edit([op])) { XCTAssertEqual($0 as? SafariError, .migrating) }
+        try Data("junk".utf8).write(to: s.url)
+        XCTAssertThrowsError(try s.snapshot())
+    }
+
+    func testWithoutICloudNothingIsJournaled() throws {
+        let s = try Fixture.make(icloud: false)
+        XCTAssertNil(try s.snapshot().pendingUploads)
+        try s.edit([Op(verb: .create, ref: "new:b", kind: .bookmark, parent: RootRef.bar, title: "B", url: "https://b.example/")])
+        XCTAssertTrue(s.journal.isEmpty)
+        XCTAssertNil(try s.snapshot().pendingUploads)
+    }
+
+    // MARK: - Fuzz
+
+    func randomEdits(_ t: FlatTree, _ g: inout RNG, count: Int, refusable: Bool, run: ([Op]) throws -> FlatTree) rethrows {
+        var t = t
+        for _ in 0..<count {
+            let ids = t.nodes.keys.sorted(), folders = RootRef.all + ids.filter { t.nodes[$0]!.kind == .folder }
+            let p = folders.randomElement(using: &g)!, after = ([nil] + (t.children[p] ?? []).map { $0 as String? }).randomElement(using: &g)!
+            let n = Int.random(in: 0..<40, using: &g)
+            let pick = ids.randomElement(using: &g)
+            switch Int.random(in: 0..<10, using: &g) {
+            case 0..<3: t = try run([Op(verb: .create, ref: "new:q", kind: .bookmark, parent: p, after: after, title: "b\(n)", url: refusable && n < 3 ? "bad:x" : "https://s\(n).example")])
+            case 3: t = try run([Op(verb: .create, ref: "new:q", kind: .folder, parent: p, after: after, title: "f\(n % 6)")])
+            case 4, 5: if let x = pick { let k = t.nodes[x]!.kind; t = try run([Op(verb: .update, ref: x, kind: k, title: "e\(n)", url: k == .folder ? nil : "https://e\(n).example/")]) }
+            case 6, 7:
+                guard let x = pick, after != x else { continue }
+                var up = p, bad = false
+                while let m = t.nodes[up] { if up == x { bad = true }; up = m.parent }
+                if !bad { t = try run([Op(verb: .move, ref: x, kind: t.nodes[x]!.kind, parent: p, after: after)]) }
+            default:
+                guard let x = pick else { continue }
+                var all: [String] = []
+                func go(_ i: String) { all.append(i); (t.children[i] ?? []).forEach(go) }
+                go(x)
+                t = try run(all.reversed().map { Op(verb: .delete, ref: $0, kind: t.nodes[$0]!.kind) })
+            }
+        }
+    }
+
+    func testFuzzConvergence() throws {
+        for seed in 0..<(Int(ProcessInfo.processInfo.environment["FUZZ_SEEDS"] ?? "") ?? 150) {
+            var g = RNG(s: UInt64(seed))
+            // With URLs Chrome refuses, a folder deleted in Chrome legitimately returns if it still
+            // holds a Safari-only bookmark, so those seeds check convergence but not exact mirroring.
+            let odd = seed % 2 == 1
+            let w = World(try Fixture.make())
+            defer { try? FileManager.default.removeItem(at: w.safari.url.deletingLastPathComponent()) }
+            func safariEdit(_ n: Int) throws { try randomEdits(try w.safari.snapshot().tree, &g, count: n, refusable: odd) { try w.safari.edit($0); return try w.safari.snapshot().tree } }
+            func chromeEdit(_ n: Int) { randomEdits(w.chrome.tree, &g, count: n, refusable: false) { _ = w.chrome.apply($0); return w.chrome.tree } }
+            try safariEdit(12); chromeEdit(12)
+            try w.sync(.init(firstSync: .merge))
+            for round in 0..<6 {
+                let label = "seed \(seed) round \(round)"
+                XCTAssertEqual(w.s, w.c, label)
+                XCTAssertTrue(try w.sync().isEmpty, label + " not quiescent")
+                switch round % 3 {
+                case 0: // Safari alone: Chrome must become exactly Safari.
+                    try safariEdit(5); let want = w.s; try w.sync(); if !odd { XCTAssertEqual(w.c, want, label); XCTAssertEqual(w.s, want, label) }
+                case 1: // Chrome alone: Safari must become exactly Chrome.
+                    chromeEdit(5); let want = w.c; try w.sync(); if !odd { XCTAssertEqual(w.s, want, label); XCTAssertEqual(w.c, want, label) }
+                default: // Both at once, with Chrome disconnecting part-way.
+                    try safariEdit(4); chromeEdit(4)
+                    w.chrome.failAfter = Int.random(in: 0..<4, using: &g); try w.sync()
+                    w.chrome.failAfter = .max; try w.sync(); try w.sync()
+                }
+                if w.s != w.c { return XCTFail("diverged: \(label)") }
+            }
+        }
+    }
+}

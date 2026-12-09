@@ -1,0 +1,125 @@
+import Foundation
+@testable import SyncCore
+
+struct RNG: RandomNumberGenerator {
+    var s: UInt64
+    mutating func next() -> UInt64 { s &+= 0x9E3779B97F4A7C15; var z = s; z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9; z = (z ^ (z >> 27)) &* 0x94D049BB133111EB; return z ^ (z >> 31) }
+}
+
+/// Mimics chrome.bookmarks: numeric IDs, normalised URLs, some URLs refused, only empty folders removable.
+final class FakeChrome {
+    var tree = FlatTree()
+    var next = 100
+    var failAfter = Int.max
+
+    func id() -> String { next += 1; return String(next) }
+
+    func place(_ id: String, _ parent: String, after: String?) {
+        var kids = tree.children[parent]!
+        if let after, let i = kids.firstIndex(of: after) { kids.insert(id, at: i + 1) } else if after == nil { kids.insert(id, at: 0) } else { kids.append(id) }
+        tree.children[parent] = kids
+        tree.nodes[id]!.parent = parent
+    }
+    func detach(_ id: String) { tree.children[tree.nodes[id]!.parent]!.removeAll { $0 == id } }
+
+    func apply(_ ops: [Op]) -> [OpResult] {
+        var made: [String: String] = [:]
+        func r(_ s: String) -> String { made[s] ?? s }
+        // Same rule as background.js: "after X" where X was refused means "after whatever X followed".
+        var skipped: [String: String?] = [:]
+        func resolveAfter(_ a: String?) -> String? { var a = a; while let x = a, let prev = skipped[x] { a = prev }; return a.map(r) }
+        return ops.enumerated().map { i, op in
+            if i >= failAfter { return .failed("disconnected") }
+            switch op.verb {
+            case .create:
+                if op.url?.hasPrefix("bad:") == true { skipped[op.ref] = .some(op.after); return .failed("Invalid URL.", permanent: true) }
+                guard tree.children[r(op.parent!)] != nil else { return .failed("no parent") }
+                let n = id(), u = normalizedURL(op.url)
+                tree.nodes[n] = FlatNode(id: n, kind: op.kind, title: op.title!, url: u, parent: "", permanent: false)
+                if op.kind == .folder { tree.children[n] = [] }
+                place(n, r(op.parent!), after: resolveAfter(op.after))
+                made[op.ref] = n
+                return OpResult(ok: true, id: n, title: op.title, url: u)
+            case .update:
+                guard tree.nodes[op.ref] != nil else { return .failed("missing") }
+                tree.nodes[op.ref]!.title = op.title!; tree.nodes[op.ref]!.url = normalizedURL(op.url)
+                return OpResult(ok: true, title: op.title, url: normalizedURL(op.url))
+            case .move:
+                var up = r(op.parent!)
+                while let n = tree.nodes[up] { precondition(up != op.ref, "move into itself"); up = n.parent }
+                detach(op.ref); place(op.ref, r(op.parent!), after: resolveAfter(op.after))
+                return OpResult(ok: true)
+            case .delete:
+                guard tree.nodes[op.ref] != nil else { return OpResult(ok: true) }
+                guard (tree.children[op.ref] ?? []).isEmpty else { return .failed("not empty") }
+                detach(op.ref); tree.nodes[op.ref] = nil; tree.children[op.ref] = nil
+                return OpResult(ok: true)
+            }
+        }
+    }
+}
+
+enum Fixture {
+    static func sync() -> [String: Any] { ["ServerID": UUID().uuidString, "Data": Data([1, 2, 3])] }
+    static func leaf(_ t: String, _ u: String) -> [String: Any] {
+        ["WebBookmarkType": "WebBookmarkTypeLeaf", "WebBookmarkUUID": UUID().uuidString, "URLString": u, "URIDictionary": ["title": t], "Sync": sync()]
+    }
+    static func list(_ t: String, _ c: [[String: Any]] = [], hidden: Bool = false) -> [String: Any] {
+        var d: [String: Any] = ["WebBookmarkType": "WebBookmarkTypeList", "WebBookmarkUUID": UUID().uuidString, "Title": t, "Children": c, "Sync": sync()]
+        if hidden { d["ShouldOmitFromUI"] = true }
+        return d
+    }
+    static func make(bar: [[String: Any]] = [], menu: [[String: Any]] = [], other: [[String: Any]] = [], state: Int = 3, icloud: Bool = true) throws -> SafariStore {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "bsync-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let proxy: [String: Any] = ["WebBookmarkType": "WebBookmarkTypeProxy", "WebBookmarkUUID": UUID().uuidString, "Title": "History"]
+        let root: [String: Any] = [
+            "WebBookmarkFileVersion": 1, "WebBookmarkType": "WebBookmarkTypeList", "WebBookmarkUUID": UUID().uuidString, "Title": "",
+            "Sync": icloud ? ["CloudKitMigrationState": state, "CloudKitDSIDAccountHash": Data(count: 20)] : [String: Any](),
+            "Children": [proxy, list("BookmarksBar", bar), list("BookmarksMenu", menu), list("com.apple.ReadingList", [leaf("later", "https://later.example/")], hidden: true)] + other,
+        ]
+        let url = dir.appending(path: "Bookmarks.plist")
+        try PropertyListSerialization.data(fromPropertyList: root, format: .binary, options: 0).write(to: url)
+        return SafariStore(url: url, lockTimeout: 0.3)
+    }
+}
+
+extension SafariStore {
+    var plist: NSDictionary { NSDictionary(contentsOf: url)! }
+    var journal: [NSDictionary] { (plist["Sync"] as! NSDictionary)["Changes"] as? [NSDictionary] ?? [] }
+    @discardableResult func edit(_ ops: [Op]) throws -> [OpResult] { try apply(ops, expecting: snapshot().fingerprint) { _ in } }
+}
+
+/// Comparable outline. `refused` hides bookmarks Chrome can't store.
+func outline(_ t: FlatTree) -> [String] {
+    var out: [String] = []
+    func go(_ p: String, _ d: String) {
+        for id in t.children[p] ?? [] {
+            let n = t.nodes[id]!
+            if n.url?.hasPrefix("bad:") == true { continue }
+            out.append("\(d)\(n.title)|\(normalizedURL(n.url) ?? "folder")")
+            go(id, d + "  ")
+        }
+    }
+    for r in RootRef.all { out.append(r); go(r, "  ") }
+    return out
+}
+
+final class World {
+    let safari: SafariStore
+    let chrome = FakeChrome()
+    var base = Baseline()
+    init(_ s: SafariStore) { safari = s }
+
+    @discardableResult func sync(_ options: MergeOptions = .init()) throws -> MergePlan {
+        let s = try safari.snapshot()
+        let plan = Merger.merge(base: base, safari: s.tree, chrome: chrome.tree, options: options)
+        let r0 = try safari.apply(plan.ops[0], expecting: s.fingerprint) { _ in }
+        base = Merger.nextBaseline(plan: plan, results: [r0, chrome.apply(plan.ops[1])], chromeInstance: nil)
+        return plan
+    }
+    var s: [String] { outline(try! safari.snapshot().tree) }
+    var c: [String] { outline(chrome.tree) }
+    func safariID(_ title: String) -> String { try! safari.snapshot().tree.nodes.values.first { $0.title == title }!.id }
+    func chromeID(_ title: String) -> String { chrome.tree.nodes.values.first { $0.title == title }!.id }
+}

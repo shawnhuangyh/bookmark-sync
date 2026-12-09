@@ -1,0 +1,154 @@
+import AppKit
+import SyncCore
+import UserNotifications
+
+/// Safari's sync agent uploads journaled edits only when Safari asks it to, and it turns away requests
+/// from other apps ("Missing entitlement"). So while edits wait in the journal and Safari is closed,
+/// open Safari hidden and quit it again once the journal is empty. Then say what reached iCloud.
+@MainActor
+final class ICloudUploader {
+    struct Change { var verb: Op.Verb; var title: String? }
+
+    /// A line for the activity list.
+    var onActivity: @MainActor (String) -> Void = { _ in }
+    /// Asks for another look at the journal.
+    var recheck: @MainActor () -> Void = {}
+
+    private nonisolated static let safari = "com.apple.Safari"
+    private static let patience: Duration = .seconds(120)
+
+    private var order: [String] = []
+    private var waiting: [String: Change] = [:]
+    private var launched: NSRunningApplication?
+    private var launching = false
+    private var failures = 0
+    private var coolingDown = false
+    private var deadline: Task<Void, Never>?
+
+    init() {
+        let center = UNUserNotificationCenter.current()
+        center.delegate = NotificationPresenter.shared
+        center.requestAuthorization(options: [.alert]) { _, _ in }
+        // Safari may quit with edits still waiting, for example if it was open but never uploaded them.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            guard (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == Self.safari else { return }
+            MainActor.assumeIsolated { self?.recheck() }
+        }
+    }
+
+    /// Records an edit just written to Safari, to report once iCloud has it. `id` is Safari's ID for
+    /// the bookmark, so several edits to one bookmark are reported as one.
+    func wrote(_ id: String, _ verb: Op.Verb, title: String?) {
+        guard var c = waiting[id] else {
+            order.append(id)
+            waiting[id] = Change(verb: verb, title: title)
+            return
+        }
+        if c.verb == .create, verb == .delete { // Never reached iCloud, so there's nothing to report.
+            waiting[id] = nil
+            order.removeAll { $0 == id }
+            return
+        }
+        if c.verb != .create { c.verb = verb }
+        c.title = title ?? c.title
+        waiting[id] = c
+    }
+
+    /// Called with each new snapshot. `pending` counts journaled edits; `nil` means Safari doesn't use iCloud.
+    func check(pending: Int?) {
+        guard Paths.sandboxHome == nil, let pending else {
+            order = []; waiting = [:]
+            return
+        }
+        if pending == 0 {
+            failures = 0
+            finish()
+            let done = order.compactMap { waiting[$0] }
+            order = []; waiting = [:]
+            if !done.isEmpty { notify(done) }
+            return
+        }
+        guard launched == nil, !launching, !coolingDown,
+              NSRunningApplication.runningApplications(withBundleIdentifier: Self.safari).isEmpty,
+              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.safari) else { return }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = false
+        config.hides = true
+        config.addsToRecentItems = false
+        launching = true
+        NSWorkspace.shared.openApplication(at: url, configuration: config) { [weak self] app, _ in
+            Task { @MainActor in self?.didLaunch(app) }
+        }
+    }
+
+    private func didLaunch(_ app: NSRunningApplication?) {
+        launching = false
+        guard let app else {
+            onActivity("Couldn't open Safari to upload to iCloud")
+            coolDown()
+            return
+        }
+        launched = app
+        onActivity("Opened Safari in the background to upload to iCloud")
+        deadline = Task { [weak self] in
+            try? await Task.sleep(for: Self.patience)
+            guard let self, !Task.isCancelled, self.launched != nil else { return }
+            self.onActivity("iCloud hasn't taken the changes yet. Trying again later.")
+            self.coolDown()
+            self.finish()
+        }
+    }
+
+    /// Quits Safari if this app opened it and nobody has started using it since.
+    private func finish() {
+        deadline?.cancel()
+        deadline = nil
+        guard let app = launched else { return }
+        launched = nil
+        if !app.isTerminated, app.isHidden, !app.isActive { app.terminate() }
+    }
+
+    /// Waits 10 minutes after a failed attempt, doubling each time up to 6 hours, so an upload that
+    /// keeps failing doesn't keep opening Safari.
+    private func coolDown() {
+        let wait = min(600.0 * pow(2, Double(failures)), 6 * 3600)
+        failures += 1
+        coolingDown = true
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            self?.coolingDown = false
+            self?.recheck()
+        }
+    }
+
+    private func notify(_ changes: [Change]) {
+        let content = UNMutableNotificationContent()
+        content.title = "Synced to iCloud"
+        content.body = Self.describe(changes)
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        onActivity("Uploaded to iCloud: \(content.body)")
+    }
+
+    static func describe(_ changes: [Change]) -> String {
+        let verbs: [(Op.Verb, String, String)] = [(.create, "Added", "added"), (.update, "Edited", "edited"), (.move, "Moved", "moved"), (.delete, "Deleted", "deleted")]
+        let titles = changes.compactMap(\.title).filter { !$0.isEmpty }
+        if Set(changes.map(\.verb)).count == 1, !titles.isEmpty, let word = verbs.first(where: { $0.0 == changes[0].verb })?.1 {
+            let shown = titles.prefix(2).map { "“\($0)”" }.joined(separator: ", ")
+            let more = changes.count - min(titles.count, 2)
+            return "\(word) \(shown)" + (more > 0 ? " and \(more) more" : "")
+        }
+        let counts = verbs.compactMap { verb, _, word in
+            let n = changes.lazy.filter { $0.verb == verb }.count
+            return n > 0 ? "\(n) \(word)" : nil
+        }
+        return "\(changes.count) changes from Chrome: " + counts.joined(separator: ", ")
+    }
+}
+
+/// Shows banners even while the menu bar panel is open.
+private final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
+    static let shared = NotificationPresenter()
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([.banner, .list])
+    }
+}

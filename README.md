@@ -1,0 +1,48 @@
+# BookmarkSync
+
+A macOS menu bar app that keeps Chrome and Safari bookmarks identical. Adds, edits, moves, reorders and deletions in one browser are repeated in the other. Chrome Sync and iCloud carry them to your other devices.
+
+```
+Chrome <-> extension <-> bookmark-sync-host <-> BookmarkSync.app <-> Bookmarks.plist <-> Safari
+  ^ Chrome Sync                                                                  iCloud ^
+```
+
+## Set up
+
+1. Run `scripts/build-app.sh` (it builds with Xcode), move `dist/BookmarkSync.app` to Applications, and open it.
+2. Click the menu bar icon and allow **Full Disk Access** (Safari's bookmarks are protected). Reopen the app.
+3. In Chrome, open `chrome://extensions`, turn on **Developer mode**, and drag in the folder that **Show Extension Folder** reveals.
+4. Choose how to start: merge, or make one browser match the other. Each choice shows what it would change.
+
+## What maps to what
+
+| Chrome | Safari |
+| --- | --- |
+| Bookmarks Bar | Favorites |
+| Other Bookmarks | Top level of Bookmarks |
+| Mobile Bookmarks | "Mobile Bookmarks" folder |
+| "Bookmarks Menu" folder | Bookmarks Menu |
+
+Reading List, tab groups and managed bookmarks are left alone.
+
+## Behaviour
+
+- This Mac is the bridge: changes cross over while it is awake with the app and Chrome running. Anything missed is caught up later.
+- If both browsers change the same bookmark differently, Safari wins. An edit beats a deletion.
+- If more than 10 bookmarks and over 20% would be deleted at once, the app asks first.
+- Changes from Chrome reach iCloud only while Safari runs. If it's closed, the app opens it in the background for the upload, then posts a notification saying what was synced.
+- Both browsers are backed up before every write, in `~/Library/Application Support/BookmarkSync/Backups`.
+
+## How Safari is written
+
+Safari has no bookmarks API, so `SafariStore` edits `Bookmarks.plist` under Safari's own lock and records each edit in `Sync.Changes`, the journal iCloud uploads from. The format is undocumented and was checked against Safari 27.2. If the file doesn't look as expected, the app stops instead of writing. Safari's sync agent only uploads when Safari asks it to, and it refuses requests from other apps. So when edits are waiting and Safari is closed, the app opens Safari hidden, waits for the upload, and quits it again.
+
+## Develop
+
+Open `BookmarkSync.xcodeproj`. It builds the app and the native host. The sync engine is the local Swift package in `SyncCore/`.
+
+- ⌘R runs the app with the host and extension bundled in. Quit any installed copy first: both would claim the same connection to Chrome.
+- ⌘U, or `swift test --package-path SyncCore`, runs unit and fuzz tests (`FUZZ_SEEDS=1500` for a long run).
+- `swift run --package-path SyncCore bookmark-sync-plan` previews a first sync, read-only.
+- `swift scripts/make-icon.swift` redraws the app icon.
+- `BOOKMARKSYNC_HOME=/some/folder` runs everything against a sandbox instead of your real bookmarks. The scheme has it ready, off by default, under Edit Scheme → Run → Environment Variables.

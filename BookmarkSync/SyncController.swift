@@ -1,0 +1,212 @@
+import AppKit
+import ServiceManagement
+import SyncCore
+
+@MainActor
+final class SyncController: ObservableObject {
+    enum Status: Equatable {
+        case starting, needsAccess, waitingForChrome, syncing, upToDate, paused
+        case needsFirstSync([FirstSync: String])
+        case needsApproval(from: Side, count: Int)
+        case problem(String)
+    }
+    struct Activity: Identifiable { let id = UUID(); let date = Date(); let text: String }
+
+    @Published private(set) var status = Status.starting
+    @Published private(set) var activity: [Activity] = []
+    @Published private(set) var lastSync: Date?
+    @Published var paused = UserDefaults.standard.bool(forKey: "paused") {
+        didSet { UserDefaults.standard.set(paused, forKey: "paused"); syncSoon(after: 0) }
+    }
+
+    private let safari = SafariStore()
+    private let chrome = ChromeLink()
+    private let uploader: ICloudUploader
+    private var instance: String?
+    private var baseline: Baseline?
+    private var running = false, again = false
+    private var scheduled: Task<Void, Never>?
+    private var safariStamp: Date?
+    private var poll: Timer?
+
+    init() {
+        uploader = ICloudUploader()
+        uploader.onActivity = { [weak self] in self?.note($0) }
+        uploader.recheck = { [weak self] in self?.syncSoon(after: 0) }
+        do {
+            try FileManager.default.createDirectory(at: Paths.backups, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: Paths.support.path)
+            baseline = (try? Data(contentsOf: Paths.baseline)).flatMap { try? JSONDecoder().decode(Baseline.self, from: $0) }
+            chrome.onInstance = { [weak self] i in MainActor.assumeIsolated { self?.instance = i; self?.syncSoon(after: 0.5) } }
+            chrome.onChanged = { [weak self] in MainActor.assumeIsolated { self?.syncSoon(after: 0.3) } }
+            try chrome.start()
+            try installChromeSupport()
+        } catch {
+            status = .problem(error.localizedDescription)
+            return
+        }
+        poll = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.checkSafari() } }
+        poll?.tolerance = 1
+        syncSoon(after: 0)
+    }
+
+    private func checkSafari() {
+        let stamp = (try? FileManager.default.attributesOfItem(atPath: safari.url.path))?[.modificationDate] as? Date
+        if stamp != safariStamp || status == .needsAccess { safariStamp = stamp; syncSoon(after: 1) }
+    }
+
+    /// Waits for things to settle, since iCloud and Chrome Sync often deliver changes in bursts.
+    func syncSoon(after delay: Double) {
+        scheduled?.cancel()
+        scheduled = Task { try? await Task.sleep(for: .seconds(delay)); if !Task.isCancelled { await sync() } }
+    }
+
+    func firstSync(_ mode: FirstSync) { Task { await sync(.init(firstSync: mode), confirmed: true) } }
+    func approveDeletions() { Task { await sync(confirmed: true) } }
+    func restoreDeleted() { Task { await sync(.init(restoreDeletions: true), confirmed: true) } }
+
+    private func sync(_ options: MergeOptions = .init(), confirmed: Bool = false) async {
+        if running { again = true; return }
+        running = true
+        defer { running = false; if again { again = false; syncSoon(after: 0.5) } }
+        do {
+            for attempt in 1...4 {
+                do { try await cycle(options, confirmed: confirmed); return } catch SafariError.changedUnderneath where attempt < 4 { try await Task.sleep(for: .seconds(1)) }
+            }
+        } catch SafariError.noAccess {
+            status = .needsAccess
+        } catch {
+            status = instance == nil ? .waitingForChrome : .problem(error.localizedDescription)
+            if instance != nil { syncSoon(after: 15) }
+        }
+    }
+
+    private func cycle(_ options: MergeOptions, confirmed: Bool) async throws {
+        let s = try safari.snapshot()
+        guard !paused else { status = .paused; return }
+        uploader.check(pending: s.pendingUploads)
+        guard let instance else { status = .waitingForChrome; return }
+        let c = try await chrome.tree()
+
+        // A different Chrome profile has unrelated IDs, so it needs its own first sync.
+        var options = options
+        let known = baseline?.chromeInstance == instance ? baseline : nil
+        if known == nil, options.firstSync == nil {
+            if Paths.sandboxHome != nil, let m = ProcessInfo.processInfo.environment["BOOKMARKSYNC_FIRST_SYNC"].flatMap(FirstSync.init) { options = .init(firstSync: m) } else {
+                status = .needsFirstSync(Dictionary(uniqueKeysWithValues: FirstSync.allCases.map { mode in
+                    (mode, Self.describe(Merger.merge(base: Baseline(), safari: s.tree, chrome: c, options: .init(firstSync: mode))))
+                }))
+                return
+            }
+        }
+        if known != nil { options.firstSync = nil }
+
+        let plan = Merger.merge(base: known ?? Baseline(), safari: s.tree, chrome: c, options: options)
+        if !confirmed, known != nil {
+            // Signing out of iCloud or Chrome can look like "everything was deleted". Ask first.
+            for side in Side.allCases {
+                let n = plan.deletions(on: side), total = (side == .safari ? s.tree : c).bookmarkCount
+                if n > max(10, total / 5) { status = .needsApproval(from: side.other, count: n); return }
+            }
+        }
+
+        var results: [[OpResult]] = [[], []]
+        if !plan.isEmpty {
+            status = .syncing
+            try backUpChrome(c)
+            results[0] = try safari.apply(plan.ops[0], expecting: s.fingerprint, backup: backUpSafari)
+            if s.pendingUploads != nil {
+                for (op, r) in zip(plan.ops[0], results[0]) where r.ok { uploader.wrote(r.id ?? op.ref, op.verb, title: op.title ?? s.tree.nodes[op.ref]?.title) }
+            }
+            results[1] = await chrome.apply(plan.ops[1])
+            log(plan, results)
+        }
+        let next = Merger.nextBaseline(plan: plan, results: results, chromeInstance: instance)
+        if next != baseline {
+            try JSONEncoder().encode(next).write(to: Paths.baseline, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Paths.baseline.path)
+            baseline = next
+        }
+        lastSync = Date()
+        status = .upToDate
+        if results.joined().contains(where: { !$0.ok && $0.permanent != true }) { syncSoon(after: 30) }
+    }
+
+    // MARK: - Reporting
+
+    static func describe(_ plan: MergePlan) -> String {
+        Side.allCases.map { s in
+            let parts = [(plan.count(.create, on: s), "added"), (plan.count(.update, on: s), "edited"), (plan.count(.move, on: s), "moved"), (plan.count(.delete, on: s), "deleted")].filter { $0.0 > 0 }
+            return "\(s.name): " + (parts.isEmpty ? "no changes" : parts.map { "\($0.0) \($0.1)" }.joined(separator: ", "))
+        }.joined(separator: " · ")
+    }
+
+    private func log(_ plan: MergePlan, _ results: [[OpResult]]) {
+        for s in Side.allCases where !plan.ops[s.rawValue].isEmpty {
+            let ops = plan.ops[s.rawValue]
+            let failed = results[s.rawValue].filter { !$0.ok }
+            var text: String
+            if ops.count == 1 {
+                let verb = [Op.Verb.create: "Added", .update: "Edited", .move: "Moved", .delete: "Deleted"][ops[0].verb]!
+                text = "\(verb) \(ops[0].title.map { "“\($0)”" } ?? "1 item") in \(s.name)"
+            } else { text = "\(ops.count) changes in \(s.name)" }
+            if let f = failed.first { text += " (\(failed.count) failed: \(f.error ?? "unknown"))" }
+            note(text)
+        }
+    }
+
+    func clearHistory() { activity = [] }
+
+    private func note(_ text: String) {
+        activity.insert(Activity(text: text), at: 0)
+        activity = Array(activity.prefix(20))
+    }
+
+    // MARK: - Backups
+
+    private static let stampFormat = Date.VerbatimFormatStyle(format: "\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)).\(minute: .twoDigits).\(second: .twoDigits)", timeZone: .current, calendar: .current)
+
+    private func backUpSafari(_ data: Data) throws { try saveBackup(data, "Safari", "plist") }
+    private func backUpChrome(_ tree: FlatTree) throws {
+        func nodes(_ p: String) -> [Node] { (tree.children[p] ?? []).map { id in let n = tree.nodes[id]!; return Node(id: id, kind: n.kind, title: n.title, url: n.url, children: n.kind == .folder ? nodes(id) : nil) } }
+        try saveBackup(JSONEncoder().encode(["bar": nodes(RootRef.bar), "other": nodes(RootRef.other)]), "Chrome", "json")
+    }
+
+    /// Keeps the first backup ever made, plus the latest 50 of each kind.
+    private func saveBackup(_ data: Data, _ name: String, _ ext: String) throws {
+        let fm = FileManager.default
+        let original = Paths.backups.appending(path: "\(name) original.\(ext)")
+        let url = fm.fileExists(atPath: original.path) ? Paths.backups.appending(path: "\(name) \(Date().formatted(Self.stampFormat)).\(ext)") : original
+        try data.write(to: url, options: .atomic)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        let old = try fm.contentsOfDirectory(atPath: Paths.backups.path).filter { $0.hasPrefix(name + " 2") }.sorted().dropLast(50)
+        for f in old { try? fm.removeItem(at: Paths.backups.appending(path: f)) }
+    }
+
+    // MARK: - Setup
+
+    /// Registers the native host with Chrome and puts the extension somewhere Chrome can load it from.
+    private func installChromeSupport() throws {
+        let fm = FileManager.default
+        guard let host = Bundle.main.url(forAuxiliaryExecutable: "bookmark-sync-host"), let source = Bundle.main.url(forResource: "Extension", withExtension: nil) else {
+            throw ChromeError("Run BookmarkSync from the built app (scripts/build-app.sh).")
+        }
+        try fm.createDirectory(at: Paths.extensionFolder, withIntermediateDirectories: true)
+        for f in try fm.contentsOfDirectory(atPath: source.path) { try Data(contentsOf: source.appending(path: f)).write(to: Paths.extensionFolder.appending(path: f), options: .atomic) }
+        try fm.createDirectory(at: Paths.hostManifest.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let manifest: [String: Any] = ["name": Paths.hostName, "description": "BookmarkSync", "path": host.path, "type": "stdio", "allowed_origins": ["chrome-extension://\(Paths.extensionID)/"]]
+        try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .withoutEscapingSlashes]).write(to: Paths.hostManifest, options: .atomic)
+    }
+
+    func openAccessSettings() { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!) }
+    func revealExtension() { NSWorkspace.shared.activateFileViewerSelecting([Paths.extensionFolder]) }
+    func openBackups() { NSWorkspace.shared.open(Paths.backups) }
+
+    var launchAtLogin: Bool {
+        get { SMAppService.mainApp.status == .enabled }
+        set {
+            objectWillChange.send()
+            do { if newValue { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { note("Couldn't change Open at Login: \(error.localizedDescription)") }
+        }
+    }
+}
