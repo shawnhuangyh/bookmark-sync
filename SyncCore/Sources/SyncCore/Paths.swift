@@ -12,6 +12,7 @@ public enum Paths {
     public static var baseline: URL { support.appending(path: "baseline.json") }
     public static var extensionFolder: URL { support.appending(path: "Extension") }
     public static var backups: URL { support.appending(path: "Backups") }
+    public static var history: URL { support.appending(path: "History") }
     public static var chrome: URL { library.appending(path: "Google/Chrome") }
     public static var hostManifest: URL { chrome.appending(path: "NativeMessagingHosts/\(hostName).json") }
 }

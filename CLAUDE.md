@@ -58,6 +58,7 @@ Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-syn
   3. `resolve` sets title/url per side, and `mergeOrder` sets sibling order.
   4. `generateOps` emits ops per side in a fixed order: bookmark deletes first, then a top-down pass of create/move/update (a longest-increasing-subsequence keeps moves to a minimum), then empty-folder deletes, deepest first.
   `Merger.nextBaseline` builds the next baseline from the actual `OpResult`s. A failed op keeps its old entry, so the next run sees the same difference and retries. A create refused with `permanent: true` (such as an invalid URL) records that side as `nil`.
+- **History.swift**: `SyncRecord(plan:safari:chrome:results:)` describes one run for the History window. It has one `Row` per pair that got an op, with each side's before/after values, verbs, error, and `movedFrom`. Rows are grouped by folder in merged-tree order, and deleted items go back where they were. `folders` holds each folder's path per side. It reads `MergePlan.pairOf`, which exists only for this.
 - **Op semantics** must match in three implementations: `SafariStore.Document.apply`, `background.js` `apply()`, and `FakeChrome` in `SyncCore/Tests/SyncCoreTests/Support.swift`. The rules:
   - `ref` is a browser ID, a root, or `new:<pair>` for an item created earlier in the same run.
   - `after: nil` means "first".
@@ -76,6 +77,10 @@ Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-syn
 ### BookmarkSync app (`BookmarkSync/`)
 
 `SyncController` is a `@MainActor` state machine. `StatusMenu` turns its `Status` into a native `NSStatusItem` menu: rebuilt on open (and live while open, only when visible state changed), with SwiftUI views (`NSHostingView`) for the status header and the History rows. Choices that delete bookmarks confirm in an `NSAlert` whose default button is Cancel. The app is plain AppKit (`@main enum BookmarkSyncApp` + `AppDelegate`), not a SwiftUI `App`.
+- **History:**
+  - Every cycle that applies ops saves a `SyncRecord` through `HistoryStore`: one JSON file per run in `History/` (0600), newest 100 kept, loaded in the background at launch.
+  - Menu `Activity` lines link to their record. Those rows are `ClickableRow`s: menu items with a view get no highlight or clicks from AppKit, so the row draws both itself.
+  - `HistoryWindow` is AppKit hosting SwiftUI (`NavigationSplitView`, toolbar bridged with `sceneBridgingOptions`). While it is open the app switches to `.regular` activation, so it appears in the Dock and ⌘-Tab, and `AppDelegate`'s main menu gives it ⌘W and the editing shortcuts. It goes back to `.accessory` on close.
 - **Triggers:** an mtime poll of the Safari plist every 2 s, plus the extension's `changed`/`hello` messages. All of them go through the debounced `syncSoon`. Runs are serialized with the `running`/`again` flags.
 - **A cycle:**
   1. Snapshot Safari and fetch Chrome's tree.
@@ -94,7 +99,7 @@ Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-syn
 `Support.swift` provides the following:
 - `FakeChrome` mimics `chrome.bookmarks`: numeric IDs, normalised URLs, `bad:` URLs refused, only empty folders deletable.
 - `Fixture.make` writes a realistic binary Safari plist to a temp dir.
-- `World` runs full sync rounds.
+- `World` runs full sync rounds. Each round also builds a `SyncRecord` into `World.record`, and checks that the record covers every changed pair, so the fuzz test exercises it too.
 - `outline()` gives a comparable view of a tree.
 
 `testFuzzConvergence` makes random concurrent edits on both sides, with Chrome disconnecting part-way. After each round it asserts both browsers match and that a second sync is a no-op. Odd seeds include refused URLs. If you change merge or op behaviour, run it with a high `FUZZ_SEEDS`.

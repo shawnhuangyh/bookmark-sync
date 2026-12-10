@@ -1,0 +1,134 @@
+import Foundation
+
+/// What one sync run did to each browser, item by item, kept so the app can show it as a
+/// side-by-side diff (Safari on the left, Chrome on the right).
+public struct SyncRecord: Codable, Equatable, Identifiable, Sendable {
+    public struct Item: Codable, Equatable, Sendable {
+        public var title: String
+        public var url: String?
+        public init(title: String, url: String? = nil) { self.title = title; self.url = url }
+    }
+
+    /// One browser's side of a changed item.
+    public struct Change: Codable, Equatable, Sendable {
+        /// What this browser had before the run, and has after it. `nil` means it doesn't have the item.
+        public var before: Item?
+        public var after: Item?
+        /// What the run did to this browser. Empty when the change was made here, in the browser itself.
+        public var verbs: [Op.Verb]
+        /// The folder the item was in before a move to another folder: a root (`RootRef`), then folder titles.
+        public var movedFrom: [String]?
+        /// The first operation that failed here.
+        public var error: String?
+    }
+
+    public struct Row: Codable, Equatable, Identifiable, Sendable {
+        /// The pair UUID, as in the baseline.
+        public var id: String
+        public var kind: Kind
+        /// The folder the row is shown in: a key into `SyncRecord.folders`.
+        public var folder: String
+        /// Indexed by `Side.rawValue`.
+        public var sides: [Change]
+    }
+
+    public var id: UUID
+    public var date: Date
+    public var firstSync: FirstSync?
+    /// Everything the run changed, grouped by folder, folders in tree order.
+    public var rows: [Row]
+    /// Each folder's path in each browser (indexed by `Side.rawValue`): a root (`RootRef`), then folder titles.
+    public var folders: [String: [[String]]]
+
+    public func count(_ verb: Op.Verb, on side: Side) -> Int { rows.lazy.filter { $0.sides[side.rawValue].verbs.contains(verb) }.count }
+    public var failures: Int { rows.lazy.filter { $0.sides.contains { $0.error != nil } }.count }
+
+    /// Describes a run from its plan, the trees the plan was made from, and what each browser reported.
+    public init(plan: MergePlan, safari: FlatTree, chrome: FlatTree, results: [[OpResult]], firstSync: FirstSync? = nil, id: UUID = UUID(), date: Date = Date()) {
+        self.id = id
+        self.date = date
+        self.firstSync = firstSync
+        let trees = [safari, chrome]
+        var idOf: [[String: String]] = [[:], [:]]
+        for s in 0...1 { for (id, pair) in plan.pairOf[s] { idOf[s][pair] = id } }
+        func node(_ pair: String, _ s: Int) -> FlatNode? { idOf[s][pair].flatMap { trees[s].nodes[$0] } }
+        func parentPair(_ n: FlatNode, _ s: Int) -> String { plan.pairOf[s][n.parent] ?? n.parent }
+
+        // A folder's path in browser `s`: where it ends up, or where it was if it was deleted.
+        var paths: [[String: [String]]] = [[:], [:]]
+        func path(_ folder: String, _ s: Int) -> [String] {
+            if RootRef.all.contains(folder) { return [folder] }
+            if let p = paths[s][folder] { return p }
+            var p = [RootRef.other]
+            if let t = plan.targets[folder] {
+                p = path(t.parent, s) + [t.want[s].title]
+            } else if let k = [s, 1 - s].first(where: { node(folder, $0) != nil }), let n = node(folder, k) {
+                p = path(parentPair(n, k), s) + [n.title]
+            }
+            paths[s][folder] = p
+            return p
+        }
+        func oldPath(_ n: FlatNode, _ s: Int) -> [String] {
+            var titles: [String] = [], p = n.parent
+            while let up = trees[s].nodes[p] { titles.insert(up.title, at: 0); p = up.parent }
+            return [p] + titles
+        }
+
+        // Every op, folded into one row per pair.
+        var changes: [String: [Change]] = [:]
+        for s in 0...1 {
+            for (i, op) in plan.ops[s].enumerated() {
+                let pair = plan.opPairs[s][i]
+                let r = i < results[s].count ? results[s][i] : .failed("Not attempted")
+                var sides = changes[pair] ?? (0...1).map { k in
+                    let before = node(pair, k).map { Item(title: $0.title, url: $0.url) }
+                    return Change(before: before, after: before, verbs: [])
+                }
+                sides[s].verbs.append(op.verb)
+                if !r.ok {
+                    sides[s].error = sides[s].error ?? r.error ?? "Failed"
+                } else {
+                    switch op.verb {
+                    case .create, .update: sides[s].after = Item(title: r.title ?? op.title ?? "", url: r.url ?? op.url)
+                    case .delete: sides[s].after = nil
+                    case .move:
+                        if let n = node(pair, s), let to = plan.targets[pair]?.parent, parentPair(n, s) != to { sides[s].movedFrom = oldPath(n, s) }
+                    }
+                }
+                changes[pair] = sides
+            }
+        }
+
+        // Tree order: the merged tree, with deleted items put back where they were.
+        var kids = plan.order
+        for s in 0...1 {
+            for id in Merger.walk(trees[s]) {
+                guard let pair = plan.pairOf[s][id], plan.targets[pair] == nil, let n = trees[s].nodes[id] else { continue }
+                let parent = parentPair(n, s), siblings = trees[s].children[n.parent] ?? []
+                var list = kids[parent] ?? [], at = 0
+                if let i = siblings.firstIndex(of: id) {
+                    for sib in siblings[..<i].reversed() {
+                        if let j = plan.pairOf[s][sib].flatMap({ list.firstIndex(of: $0) }) { at = j + 1; break }
+                    }
+                }
+                list.insert(pair, at: at)
+                kids[parent] = list
+            }
+        }
+        var rank: [String: Int] = [:]
+        func visit(_ p: String) { for c in kids[p] ?? [] where rank[c] == nil { rank[c] = rank.count; visit(c) } }
+        for r in RootRef.all { rank[r] = rank.count; visit(r) }
+
+        let rows = changes.map { pair, sides in
+            let k = node(pair, 0) != nil ? 0 : 1
+            let folder = plan.targets[pair]?.parent ?? node(pair, k).map { parentPair($0, k) } ?? RootRef.other
+            return Row(id: pair, kind: plan.targets[pair]?.kind ?? node(pair, k)?.kind ?? .bookmark, folder: folder, sides: sides)
+        }
+        .sorted { a, b in
+            let x = (rank[a.folder] ?? .max, rank[a.id] ?? .max), y = (rank[b.folder] ?? .max, rank[b.id] ?? .max)
+            return x != y ? x < y : a.id < b.id
+        }
+        self.rows = rows
+        folders = Dictionary(uniqueKeysWithValues: Set(rows.map(\.folder)).map { f in (f, [path(f, 0), path(f, 1)]) })
+    }
+}

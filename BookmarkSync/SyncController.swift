@@ -10,7 +10,13 @@ final class SyncController: ObservableObject {
         case needsApproval(from: Side, count: Int)
         case problem(String)
     }
-    struct Activity: Identifiable { let id = UUID(); let date = Date(); let text: String }
+    struct Activity: Identifiable {
+        let id = UUID()
+        let date = Date()
+        let text: String
+        /// The sync run this line describes, in `history`.
+        var record: UUID?
+    }
 
     @Published private(set) var status = Status.starting
     @Published private(set) var activity: [Activity] = []
@@ -19,6 +25,7 @@ final class SyncController: ObservableObject {
         didSet { UserDefaults.standard.set(paused, forKey: "paused"); syncSoon(after: 0) }
     }
 
+    let history = HistoryStore()
     private let safari = SafariStore()
     private let chrome = ChromeLink()
     private let uploader: ICloudUploader
@@ -119,7 +126,9 @@ final class SyncController: ObservableObject {
                 for (op, r) in zip(plan.ops[0], results[0]) where r.ok { uploader.wrote(r.id ?? op.ref, op.verb, title: op.title ?? s.tree.nodes[op.ref]?.title) }
             }
             results[1] = await chrome.apply(plan.ops[1])
-            log(plan, results)
+            let record = SyncRecord(plan: plan, safari: s.tree, chrome: c, results: results, firstSync: options.firstSync)
+            history.add(record)
+            log(plan, results, record: record.id)
         }
         let next = Merger.nextBaseline(plan: plan, results: results, chromeInstance: instance)
         if next != baseline {
@@ -141,7 +150,7 @@ final class SyncController: ObservableObject {
         }.joined(separator: " · ")
     }
 
-    private func log(_ plan: MergePlan, _ results: [[OpResult]]) {
+    private func log(_ plan: MergePlan, _ results: [[OpResult]], record: UUID) {
         for s in Side.allCases where !plan.ops[s.rawValue].isEmpty {
             let ops = plan.ops[s.rawValue]
             let failed = results[s.rawValue].filter { !$0.ok }
@@ -151,14 +160,17 @@ final class SyncController: ObservableObject {
                 text = "\(verb) \(ops[0].title.map { "“\($0)”" } ?? "1 item") in \(s.name)"
             } else { text = "\(ops.count) changes in \(s.name)" }
             if let f = failed.first { text += " (\(failed.count) failed: \(f.error ?? "unknown"))" }
-            note(text)
+            note(text, record: record)
         }
     }
 
-    func clearHistory() { activity = [] }
+    func clearHistory() {
+        activity = []
+        history.clear()
+    }
 
-    private func note(_ text: String) {
-        activity.insert(Activity(text: text), at: 0)
+    private func note(_ text: String, record: UUID? = nil) {
+        activity.insert(Activity(text: text, record: record), at: 0)
         activity = Array(activity.prefix(20))
     }
 

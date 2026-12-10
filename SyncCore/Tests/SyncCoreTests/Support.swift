@@ -109,13 +109,19 @@ final class World {
     let safari: SafariStore
     let chrome = FakeChrome()
     var base = Baseline()
+    /// What the last `sync()` did, as the app records it.
+    var record: SyncRecord?
     init(_ s: SafariStore) { safari = s }
 
     @discardableResult func sync(_ options: MergeOptions = .init()) throws -> MergePlan {
-        let s = try safari.snapshot()
-        let plan = Merger.merge(base: base, safari: s.tree, chrome: chrome.tree, options: options)
-        let r0 = try safari.apply(plan.ops[0], expecting: s.fingerprint) { _ in }
-        base = Merger.nextBaseline(plan: plan, results: [r0, chrome.apply(plan.ops[1])], chromeInstance: nil)
+        let s = try safari.snapshot(), c = chrome.tree
+        let plan = Merger.merge(base: base, safari: s.tree, chrome: c, options: options)
+        let results = [try safari.apply(plan.ops[0], expecting: s.fingerprint) { _ in }, chrome.apply(plan.ops[1])]
+        let r = SyncRecord(plan: plan, safari: s.tree, chrome: c, results: results, firstSync: options.firstSync)
+        precondition(Set(r.rows.map(\.id)) == Set(plan.opPairs.joined()), "the record must show every changed item")
+        precondition(r.rows.allSatisfy { r.folders[$0.folder] != nil }, "every row needs its folder's path")
+        record = r
+        base = Merger.nextBaseline(plan: plan, results: results, chromeInstance: nil)
         return plan
     }
     var s: [String] { outline(try! safari.snapshot().tree) }

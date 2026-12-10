@@ -14,6 +14,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private var isOpen = false
     private var shown: String?
     private var observation: AnyCancellable?
+    private lazy var historyWindow = HistoryWindow(history: sync.history)
 
     init(sync: SyncController) {
         self.sync = sync
@@ -112,13 +113,23 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private func historyMenu() -> NSMenu {
         let history = NSMenu()
         history.autoenablesItems = false
+        history.addItem(ActionItem("Show All History…", key: "y") { [weak self] in self?.historyWindow.show() })
+        history.addItem(.separator())
         if sync.activity.isEmpty {
             let none = NSMenuItem(title: "No Activity Yet", action: nil, keyEquivalent: "")
             none.isEnabled = false
             history.addItem(none)
             history.addItem(.separator())
         } else {
-            for a in sync.activity { history.addItem(Self.hosted(HistoryRow(text: a.text, date: a.date))) }
+            for a in sync.activity {
+                if let record = a.record {
+                    let item = NSMenuItem()
+                    item.view = ClickableRow(text: a.text, date: a.date) { [weak self] in self?.historyWindow.show(record) }
+                    history.addItem(item)
+                } else {
+                    history.addItem(Self.hosted(HistoryRow(text: a.text, date: a.date)))
+                }
+            }
             history.addItem(.separator())
             history.addItem(ActionItem("Clear History") { [sync] in sync.clearHistory() })
         }
@@ -237,16 +248,72 @@ private struct StatusHeader: View {
 private struct HistoryRow: View {
     let text: String
     let date: Date
+    var highlighted = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(text).font(.system(size: 13)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(highlighted ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
             Text(Calendar.current.isDateInToday(date) ? date.formatted(date: .omitted, time: .shortened) : date.formatted(date: .abbreviated, time: .shortened))
                 .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(highlighted ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 4)
         .frame(width: 320, alignment: .leading)
+    }
+}
+
+/// A History row that opens its sync in the History window. Menu items with a view get no highlight
+/// or clicks from AppKit, so the row draws the highlight and handles the click itself.
+private final class ClickableRow: NSView {
+    private let host: NSHostingView<HistoryRow>
+    private let text: String, date: Date
+    private let action: @MainActor () -> Void
+    private var highlighted = false
+
+    init(text: String, date: Date, action: @escaping @MainActor () -> Void) {
+        self.text = text
+        self.date = date
+        self.action = action
+        host = NSHostingView(rootView: HistoryRow(text: text, date: date))
+        host.frame.size = host.fittingSize
+        super.init(frame: host.frame)
+        host.autoresizingMask = [.width, .height]
+        addSubview(host)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect, .enabledDuringMouseDrag], owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) { highlight(true) }
+    override func mouseExited(with event: NSEvent) { highlight(false) }
+    override func hitTest(_ point: NSPoint) -> NSView? { frame.contains(point) ? self : nil }
+
+    override func mouseUp(with event: NSEvent) {
+        var menu = enclosingMenuItem?.menu
+        while let up = menu?.supermenu { menu = up }
+        menu?.cancelTracking()
+        highlight(false)
+        // Once the menu has closed.
+        DispatchQueue.main.async { [action] in MainActor.assumeIsolated { action() } }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard highlighted else { return }
+        NSColor.selectedContentBackgroundColor.setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 5, dy: 0), xRadius: 4, yRadius: 4).fill()
+    }
+
+    private func highlight(_ on: Bool) {
+        guard on != highlighted else { return }
+        highlighted = on
+        host.rootView = HistoryRow(text: text, date: date, highlighted: on)
+        needsDisplay = true
     }
 }

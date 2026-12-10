@@ -32,6 +32,7 @@ Reading List, tab groups and managed bookmarks are left alone.
 - If more than 10 bookmarks and over 20% would be deleted at once, the app asks first.
 - Changes from Chrome reach iCloud only while Safari runs. If it's closed, the app opens it in the background for the upload, then posts a notification saying what was synced.
 - Both browsers are backed up before every write, in `~/Library/Application Support/BookmarkSync/Backups`.
+- **History → Show All History…** (or clicking a line under History) opens a window that shows each sync as a diff, Safari on the left and Chrome on the right: what was added, edited, moved or deleted in each browser, and what failed. The latest 100 syncs are kept in `History/` next to the backups.
 
 ## How Safari is written
 

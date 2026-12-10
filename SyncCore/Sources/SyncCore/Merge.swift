@@ -28,6 +28,8 @@ public struct MergePlan: Sendable {
     public internal(set) var ops: [[Op]] = [[], []]
     /// For each op, the pair it belongs to.
     var opPairs: [[String]] = [[], []]
+    /// Each browser's IDs, mapped to pairs.
+    var pairOf: [[String: String]] = [[:], [:]]
     var targets: [String: Target] = [:]
     var order: [String: [String]] = [:]
     var dropped: [String: Entry] = [:]
@@ -88,6 +90,7 @@ public enum Merger {
 
         // 2. What should each surviving pair look like on each side?
         var plan = MergePlan()
+        plan.pairOf = pairOf
         for pair in keep {
             let n = nodes[pair]!, e = base.entries[pair]
             let t = resolve(n[0]?.title, n[1]?.title, e?.sides[0]?.title, e?.sides[1]?.title, known: e?.sides[0] != nil && e?.sides[1] != nil, pref: pref, same: ==)
@@ -229,7 +232,7 @@ public enum Merger {
         return pairOf
     }
 
-    private static func walk(_ t: FlatTree) -> [String] {
+    static func walk(_ t: FlatTree) -> [String] {
         var out: [String] = []
         func go(_ p: String) { for c in t.children[p] ?? [] { out.append(c); go(c) } }
         RootRef.all.forEach(go)
