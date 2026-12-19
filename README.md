@@ -10,9 +10,15 @@ Chrome <-> extension <-> bookmark-sync-host <-> BookmarkSync.app <-> Bookmarks.p
 ## Set up
 
 1. Run `scripts/build-app.sh` (it builds with Xcode), move `dist/BookmarkSync.app` to Applications, and open it.
-2. Click the menu bar icon and allow **Full Disk Access** (Safari's bookmarks are protected). Reopen the app.
+2. The window walks you through the rest. First, allow **Full Disk Access** (Safari's bookmarks are protected) and reopen the app.
 3. In Chrome, open `chrome://extensions`, turn on **Developer mode**, and drag in the folder that **Show Extension Folder** reveals.
 4. Choose how to start: merge, or make one browser match the other. Each choice shows what it would change.
+
+## The app
+
+- **The window** shows how Safari and Chrome stand, anything that needs a decision, and the latest changes. Open it from the menu bar, or by opening the app again. The app is in the Dock only while the window is open.
+- **History**, in the window's sidebar, lists the latest 100 syncs. Each opens as a diff, Safari on the left and Chrome on the right: what was added, edited, moved or deleted in each browser, and what failed. Search finds syncs by bookmark title or URL. They are kept in `History/` next to the backups.
+- **The menu bar icon** has the state, Sync Now, Pause and the last three changes.
 
 ## What maps to what
 
@@ -33,7 +39,6 @@ Reading List, tab groups and managed bookmarks are left alone.
 - Changes from Chrome reach iCloud only while Safari runs. If it's closed, the app opens it in the background for the upload, then posts a notification saying what was synced.
 - Both browsers are backed up before every write, in `~/Library/Application Support/BookmarkSync/Backups`. Safari's backups are copies of `Bookmarks.plist`. Chrome's are bookmark HTML files: to restore one, import it in Chrome (Bookmarks and Lists → Import Bookmarks and Settings → Bookmarks HTML File).
 - If you edit bookmarks in Chrome while a sync is writing, the app notices, leaves Chrome alone and syncs again a second later, so your edit isn't overwritten.
-- **History → Show All History…** (or clicking a line under History) opens a window that shows each sync as a diff, Safari on the left and Chrome on the right: what was added, edited, moved or deleted in each browser, and what failed. The latest 100 syncs are kept in `History/` next to the backups.
 
 ## How Safari is written
 

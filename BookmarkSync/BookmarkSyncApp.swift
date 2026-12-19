@@ -13,16 +13,32 @@ enum BookmarkSyncApp {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private lazy var sync = SyncController()
+    private lazy var window = MainWindow(sync: sync)
     private var menu: StatusMenu?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.mainMenu = Self.mainMenu()
-        menu = StatusMenu(sync: SyncController())
+        NSApp.mainMenu = mainMenu()
+        menu = StatusMenu(sync: sync, window: window)
+        // Opened by the user rather than at login: show something. Setup can't wait for either.
+        if !Self.openedAtLogin || !sync.isSetUp { window.show() }
     }
 
-    /// Seen only while the History window is open. It also gives that window ⌘W and the editing
-    /// shortcuts for its search field.
-    private static func mainMenu() -> NSMenu {
+    /// Opening the app again, from Finder or the Dock, brings up its window.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        window.show()
+        return false
+    }
+
+    /// Meaningful only in `applicationDidFinishLaunching`, while the event that opened the app is current.
+    private static var openedAtLogin: Bool {
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        return event?.eventID == kAEOpenApplication && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    }
+
+    /// Seen only while the main window is open. It also gives that window ⌘W and the editing shortcuts
+    /// for its search field.
+    private func mainMenu() -> NSMenu {
         let main = NSMenu()
         func item(_ title: String, _ action: Selector, _ key: String, _ modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
@@ -37,13 +53,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             main.addItem(top)
             return menu
         }
-        _ = add("BookmarkSync", [item("Hide BookmarkSync", #selector(NSApplication.hide(_:)), "h"), .separator(), item("Quit BookmarkSync", #selector(NSApplication.terminate(_:)), "q")])
+        _ = add("BookmarkSync", [
+            item("About BookmarkSync", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), .separator(),
+            ActionItem("Settings…", key: ",") { [window] in window.show(.settings) }, .separator(),
+            item("Hide BookmarkSync", #selector(NSApplication.hide(_:)), "h"), .separator(),
+            item("Quit BookmarkSync", #selector(NSApplication.terminate(_:)), "q"),
+        ])
         _ = add("Edit", [
             item("Undo", Selector(("undo:")), "z"), item("Redo", Selector(("redo:")), "z", [.command, .shift]), .separator(),
             item("Cut", #selector(NSText.cut(_:)), "x"), item("Copy", #selector(NSText.copy(_:)), "c"), item("Paste", #selector(NSText.paste(_:)), "v"),
             item("Select All", #selector(NSText.selectAll(_:)), "a"),
         ])
-        NSApp.windowsMenu = add("Window", [item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), item("Close", #selector(NSWindow.performClose(_:)), "w")])
+        NSApp.windowsMenu = add("Window", [ActionItem("Overview", key: "0") { [window] in window.show(.overview) }, .separator(), item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), item("Close", #selector(NSWindow.performClose(_:)), "w")])
         return main
     }
 }

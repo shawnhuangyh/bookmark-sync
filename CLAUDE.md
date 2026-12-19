@@ -17,7 +17,7 @@ swift run --package-path SyncCore bookmark-sync-plan [ChromeProfile]  # read-onl
 scripts/build-app.sh [xcodebuild args]   # Release, universal -> dist/BookmarkSync.app (e.g. DEVELOPMENT_TEAM=... to re-sign)
 ```
 
-- `BOOKMARKSYNC_HOME=/some/folder` reroots every path in `Paths` (Safari plist, Chrome folder, app support) to a sandbox. Use it for anything that writes. It also turns off `ICloudUploader`. Under a sandbox only, `BOOKMARKSYNC_FIRST_SYNC=merge|keepSafari|keepChrome` skips the first-sync prompt. Both variables are already in the scheme's Run environment, turned off.
+- `BOOKMARKSYNC_HOME=/some/folder` reroots every path in `Paths` (Safari plist, Chrome folder, app support) to a sandbox. Use it for anything that writes. It also turns off `ICloudUploader`. Under a sandbox only, `BOOKMARKSYNC_FIRST_SYNC=merge|keepSafari|keepChrome` skips the first-sync prompt. Both variables are already in the scheme's Run environment, turned off. `-paused YES` as a launch argument starts paused without saving it: the debug build shares its defaults with an installed copy.
 - On every launch the app does two things:
   - It copies the bundled extension to `~/Library/Application Support/BookmarkSync/Extension`, which is where Chrome loads it from. After editing `Extension/`, rebuild, relaunch the app, and reload the extension in `chrome://extensions`.
   - It rewrites Chrome's native-host manifest to point at *its own* bundled host.
@@ -67,7 +67,7 @@ Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-syn
   - A failed reorder keeps the folder's old `order`. The merged order would make the browser that missed it look like the one just reordered.
   - `permanent: true` (such as an invalid URL) isn't retried: a refused create records that side as `nil`, and a refused update records each side as it is.
 - **Speed:** a library can hold thousands of items in one folder, so the matching, ordering and record steps must stay near-linear. `match` buckets look-alikes by key and takes the first one in browser order. `mergeOrder` and `SyncRecord` thread items into place instead of calling `firstIndex`/`insert`. `URLKey` memoises `normalizedURL`, and the Safari journal is indexed by bookmark. When rewriting one of these, compare old and new plans and records on random trees with many look-alikes: the fuzz test alone rarely has two equal candidates in one folder.
-- **History.swift**: `SyncRecord(plan:safari:chrome:results:)` describes one run for the History window. It has one `Row` per pair that got an op, with each side's before/after values, verbs, error, and `movedFrom`. `count` leaves out what failed. Rows are grouped by folder in merged-tree order, and deleted items go back where they were. `folders` holds each folder's path per side. It reads `MergePlan.pairOf`, as `nextBaseline` does.
+- **History.swift**: `SyncRecord(plan:safari:chrome:results:)` describes one run for the app's History. It has one `Row` per pair that got an op, with each side's before/after values, verbs, error, and `movedFrom`. `count` leaves out what failed. Rows are grouped by folder in merged-tree order, and deleted items go back where they were. `folders` holds each folder's path per side. It reads `MergePlan.pairOf`, as `nextBaseline` does.
 - **Op semantics** must match in three implementations: `SafariStore.Document.apply`, `background.js` `apply()`, and `FakeChrome` in `SyncCore/Tests/SyncCoreTests/Support.swift`. The rules:
   - `ref` is a browser ID, a root, or `new:<pair>` for an item created earlier in the same run.
   - `after: nil` means "first".
@@ -94,22 +94,28 @@ Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-syn
 
 ### BookmarkSync app (`BookmarkSync/`)
 
-`SyncController` is a `@MainActor` state machine. `StatusMenu` turns its `Status` into a native `NSStatusItem` menu: rebuilt on open (and live while open, only when visible state changed), with SwiftUI views (`NSHostingView`) for the status header and the History rows. Choices that delete bookmarks confirm in an `NSAlert` whose default button is Cancel. The app is plain AppKit (`@main enum BookmarkSyncApp` + `AppDelegate`), not a SwiftUI `App`.
-- **History:**
-  - Every cycle that applies ops saves a `SyncRecord` through `HistoryStore`: one JSON file per run in `History/` (0600), newest 100 kept, loaded in the background at launch.
-  - Menu `Activity` lines link to their record. Those rows are `ClickableRow`s: menu items with a view get no highlight or clicks from AppKit, so the row draws both itself.
-  - `HistoryWindow` is AppKit hosting SwiftUI (`NavigationSplitView`, toolbar bridged with `sceneBridgingOptions`). While it is open the app switches to `.regular` activation, so it appears in the Dock and ⌘-Tab, and `AppDelegate`'s main menu gives it ⌘W and the editing shortcuts. It goes back to `.accessory` on close.
+`SyncController` is a `@MainActor` state machine. The app is plain AppKit (`@main enum BookmarkSyncApp` + `AppDelegate`), not a SwiftUI `App`.
+- **Two surfaces, one job each:** the menu bar menu (`StatusMenu`) is for a glance and quick actions. Whatever has to be read or decided (setup, first sync, missing bookmarks, history, settings) is in the main window only. Don't put choices back in the menu: give the state an `action` in `StatusLook`, which adds a menu item that opens the window.
+- **`StatusLook`** turns `Status` into the icon, colour, title and detail that both surfaces show. `SetupStep` is what's left before the first sync. It is `nil` once there is a baseline, so a later lost permission or a new Chrome profile doesn't look like setup.
+- **Main window** (`MainWindow`): AppKit hosting SwiftUI (`NavigationSplitView`, toolbar bridged with `sceneBridgingOptions`). `Navigator.page` is the sidebar selection: Overview (`OverviewView`), Settings (`SettingsView`) or one sync (`DiffView`).
+  - It opens at launch, except at login once set up (`openedAtLogin`), and when the app is opened again.
+  - While it is open the app switches to `.regular` activation, so it appears in the Dock and ⌘-Tab, and `AppDelegate`'s main menu gives it ⌘W and the editing shortcuts. It goes back to `.accessory` on close.
+- **Liquid Glass:** go through `Glass.swift` (`glass(in:)`, `glassButton`, `GlassGroup`, `topBar`), which falls back to materials before macOS 26. Inside a glass panel use `.bordered` buttons, not glass on glass. In `Bridge`, a browser that can be reached flows into the status sign (gap below the `GlassGroup` spacing) and one that can't comes apart from it. The sign's colour is a fill, because a glass tint goes grey in an inactive window.
+- **Menu:** rebuilt on open, and live while open, only when visible state changed.
+- **Deletions:** choices that delete bookmarks confirm in an `NSAlert` whose default button is Cancel (`confirmDeletion`).
+- **History:** every cycle that applies ops saves a `SyncRecord` through `HistoryStore`: one JSON file per run in `History/` (0600), newest 100 kept, loaded in the background at launch. It is the only list of what happened. `SyncRecord.headline` is its one-line form, in the menu, the sidebar and Overview.
 - **Triggers:** an mtime poll of the Safari plist every 2 s, plus the extension's `changed`/`hello` messages. All of them go through the debounced `syncSoon`, whose task only waits: the run gets a task of its own, so a later call can't cancel it. Runs are serialized with the `running`/`again` flags, and a choice made during a run waits in `requested`. `retrySoon` is for retries (failed ops back off from 30 s to 1 h) and never puts off a sync that is due sooner.
 - **A cycle:**
   1. Snapshot Safari and fetch Chrome's tree (with its stamp).
   2. With no valid baseline, show the three first-sync previews and stop.
-  3. Mass-deletion guard: if more than `max(10, total/5)` bookmarks would be deleted, or the other browser has none left, ask first. The user can approve or restore. `approved` holds how many deletions per side need no further question: the number approved, then those that failed and are being retried.
+  3. Mass-deletion guard: if more than `max(10, total/5)` bookmarks would be deleted, or the other browser has none left, ask first, listing them (`needsApproval`). The user can approve or restore. `approved` holds how many deletions per side need no further question: the number approved, then those that failed and are being retried.
   4. Back up Chrome, apply to Safari (backing it up first), then apply to Chrome with the stamp. Just before Chrome, save the baseline as if Chrome did nothing, so quitting half-way leaves a failed run to retry rather than deletions to copy.
   5. Save the baseline.
 
   Parsing, merging, writing and building the record run in `offMain` (a detached task), so the menu stays responsive with big libraries. Anything called from there must be `nonisolated`, and `SafariStore` is `Sendable` for that reason.
 - **Backups:** they go to `Backups/`. Safari's are copies of `Bookmarks.plist`. Chrome's are bookmark HTML files (`BookmarkHTML`), restored by importing them in Chrome. The first-ever backup of each kind (`<Browser> original.*`, any extension) is kept, plus the 50 latest. A backup identical to the latest is skipped, so a sync that keeps failing can't push out the older ones.
 - **`ICloudUploader`:** Safari's sync agent (`SafariBookmarksSyncAgent`) uploads the journal only when Safari asks it to. It rejects XPC requests from other apps ("Missing entitlement"), so private-API nudging doesn't work. Each cycle passes `Snapshot.pendingUploads` (the journal size; `nil` when iCloud is off) to the uploader:
+  - It reports a `State` (off, up to date, uploading, waiting), shown on Safari's card.
   - If edits are waiting and Safari is closed, it opens Safari hidden. Once the journal is empty it quits Safari again, unless the user has switched to it since (`used`).
   - Failed attempts back off: 10 minutes, doubling up to 6 hours.
   - When the journal empties, it posts a notification listing the edits this app wrote (`wrote(_:_:title:)`).

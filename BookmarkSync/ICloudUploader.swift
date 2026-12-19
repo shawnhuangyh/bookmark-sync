@@ -9,8 +9,17 @@ import UserNotifications
 final class ICloudUploader {
     struct Change { var verb: Op.Verb; var title: String? }
 
-    /// A line for the activity list.
-    var onActivity: @MainActor (String) -> Void = { _ in }
+    /// How far edits written to Safari have got on their way to iCloud.
+    enum State: Equatable {
+        /// Safari doesn't keep its bookmarks in iCloud.
+        case off
+        case upToDate
+        case uploading(Int)
+        /// Waiting for Safari to upload them, or until `retry` after a failed attempt.
+        case waiting(Int, retry: Date?)
+    }
+
+    var onState: @MainActor (State) -> Void = { _ in }
     /// Asks for another look at the journal.
     var recheck: @MainActor () -> Void = {}
 
@@ -24,7 +33,10 @@ final class ICloudUploader {
     /// The user has switched to the Safari this app opened, so it's theirs now.
     private var used = false
     private var failures = 0
-    private var coolingDown = false
+    /// Set after a failed attempt, until it's time for the next.
+    private var retryAt: Date?
+    /// Journaled edits, as of the last `check`.
+    private var pending: Int?
     private var deadline: Task<Void, Never>?
 
     init() {
@@ -62,7 +74,9 @@ final class ICloudUploader {
 
     /// Called with each new snapshot. `pending` counts journaled edits; `nil` means Safari doesn't use iCloud.
     func check(pending: Int?) {
-        guard Paths.sandboxHome == nil, let pending else {
+        self.pending = Paths.sandboxHome == nil ? pending : nil
+        defer { report() }
+        guard let pending = self.pending else {
             order = []; waiting = [:]
             return
         }
@@ -74,7 +88,7 @@ final class ICloudUploader {
             if !done.isEmpty { notify(done) }
             return
         }
-        guard launched == nil, !launching, !coolingDown,
+        guard launched == nil, !launching, retryAt == nil,
               NSRunningApplication.runningApplications(withBundleIdentifier: Self.safari).isEmpty,
               let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.safari) else { return }
         let config = NSWorkspace.OpenConfiguration()
@@ -88,22 +102,27 @@ final class ICloudUploader {
         }
     }
 
+    private func report() {
+        switch pending {
+        case nil: onState(.off)
+        case 0: onState(.upToDate)
+        case let n?: onState(launching || launched != nil ? .uploading(n) : .waiting(n, retry: retryAt))
+        }
+    }
+
     private func didLaunch(_ app: NSRunningApplication?) {
         launching = false
         guard let app else {
-            onActivity("Couldn't open Safari to upload to iCloud")
             coolDown()
             return
         }
         launched = app
-        onActivity("Opened Safari in the background to upload to iCloud")
         recheck() // The journal may have emptied while Safari was opening.
         deadline = Task { [weak self] in
             try? await Task.sleep(for: Self.patience)
             guard let self, !Task.isCancelled, self.launched != nil else { return }
-            self.onActivity("iCloud hasn't taken the changes yet. Trying again later.")
-            self.coolDown()
             self.finish()
+            self.coolDown()
         }
     }
 
@@ -121,10 +140,11 @@ final class ICloudUploader {
     private func coolDown() {
         let wait = min(600.0 * pow(2, Double(failures)), 6 * 3600)
         failures += 1
-        coolingDown = true
+        retryAt = Date(timeIntervalSinceNow: wait)
+        report()
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(wait))
-            self?.coolingDown = false
+            self?.retryAt = nil
             self?.recheck()
         }
     }
@@ -134,7 +154,6 @@ final class ICloudUploader {
         content.title = "Synced to iCloud"
         content.body = Self.describe(changes)
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
-        onActivity("Uploaded to iCloud: \(content.body)")
     }
 
     static func describe(_ changes: [Change]) -> String {

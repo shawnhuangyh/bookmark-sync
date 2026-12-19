@@ -62,6 +62,26 @@ final class HistoryTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(SyncRecord.self, from: JSONEncoder().encode(r)), r)
     }
 
+    func testHeadline() throws {
+        let w = try world()
+        XCTAssertEqual(w.record!.headline, "First sync")
+        func after(_ ops: Op...) throws -> String {
+            _ = w.chrome.apply(ops)
+            try w.sync()
+            return w.record!.headline
+        }
+        XCTAssertEqual(try after(Op(verb: .create, ref: "new:x", kind: .bookmark, parent: RootRef.bar, title: "New", url: "https://new.example/")), "Added “New” to Safari")
+        XCTAssertEqual(try after(Op(verb: .update, ref: w.chromeID("New"), kind: .bookmark, title: "Newer", url: "https://new.example/")), "Edited “Newer” in Safari")
+        XCTAssertEqual(try after(Op(verb: .move, ref: w.chromeID("Newer"), kind: .bookmark, parent: RootRef.bar, after: w.chromeID("Two"))), "Reordered “Newer” in Safari")
+        XCTAssertEqual(try after(Op(verb: .move, ref: w.chromeID("Newer"), kind: .bookmark, parent: w.chromeID("Dev"))), "Moved “Newer” in Safari")
+        XCTAssertEqual(try after(Op(verb: .delete, ref: w.chromeID("One"), kind: .bookmark), Op(verb: .delete, ref: w.chromeID("Two"), kind: .bookmark)), "Deleted 2 bookmarks from Safari")
+        XCTAssertEqual(try after(Op(verb: .create, ref: "new:f", kind: .folder, parent: RootRef.bar, title: "F"), Op(verb: .delete, ref: w.chromeID("Git"), kind: .bookmark)), "2 changes in Safari")
+
+        try w.safari.edit([Op(verb: .create, ref: "new:o", kind: .bookmark, parent: RootRef.bar, title: "Odd", url: "bad:thing")])
+        try w.sync()
+        XCTAssertEqual(w.record!.headline, "Couldn't add “Odd” to Chrome")
+    }
+
     func testDeletedFolderAndRefusedURL() throws {
         let w = try world()
         try w.safari.edit([

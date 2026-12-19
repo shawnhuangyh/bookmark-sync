@@ -6,21 +6,28 @@ import SyncCore
 final class SyncController: ObservableObject {
     enum Status: Equatable {
         case starting, needsAccess, waitingForChrome, syncing, upToDate, paused
-        case needsFirstSync([FirstSync: String])
-        case needsApproval(from: Side, count: Int)
+        case needsFirstSync([FirstSync: Preview])
+        /// `missing` are the bookmarks that disappeared from this browser and are still in the other.
+        case needsApproval(from: Side, missing: [SyncRecord.Item])
         case problem(String)
     }
-    struct Activity: Identifiable {
-        let id = UUID()
-        let date = Date()
-        let text: String
-        /// The sync run this line describes, in `history`.
-        var record: UUID?
+    /// What a first sync would do to each browser (indexed by `Side.rawValue`).
+    struct Preview: Equatable, Sendable {
+        let counts: [[Op.Verb: Int]]
+
+        init(_ plan: MergePlan) {
+            counts = Side.allCases.map { s in Dictionary(uniqueKeysWithValues: [Op.Verb.create, .update, .move, .delete].map { ($0, plan.count($0, on: s)) }) }
+        }
     }
 
     @Published private(set) var status = Status.starting
-    @Published private(set) var activity: [Activity] = []
     @Published private(set) var lastSync: Date?
+    /// Bookmarks in each browser when last read (indexed by `Side.rawValue`).
+    @Published private(set) var counts: [Int?] = [nil, nil]
+    /// Bookmarks each browser wouldn't take, so they are only in the other.
+    @Published private(set) var refused = [0, 0]
+    @Published private(set) var iCloud = ICloudUploader.State.off
+    @Published private(set) var loginItemError: String?
     @Published var paused = UserDefaults.standard.bool(forKey: "paused") {
         didSet { UserDefaults.standard.set(paused, forKey: "paused"); syncSoon(after: 0) }
     }
@@ -29,7 +36,8 @@ final class SyncController: ObservableObject {
     private let safari = SafariStore()
     private let chrome = ChromeLink()
     private let uploader: ICloudUploader
-    private var instance: String?
+    /// The connected Chrome profile.
+    @Published private var instance: String?
     private var baseline: Baseline?
     private var running = false, again = false
     /// A choice the user made while a run was going, for the next one.
@@ -43,9 +51,20 @@ final class SyncController: ObservableObject {
     private var safariStamp: Date?
     private var poll: Timer?
 
+    var chromeConnected: Bool { instance != nil }
+    /// A first sync has been done, if not necessarily with the Chrome profile connected now.
+    var isSetUp: Bool { baseline != nil }
+    /// Whether asking for a sync now would do anything. The other states wait for the user or for Chrome.
+    var canSyncNow: Bool {
+        switch status {
+        case .upToDate, .problem: !paused
+        default: false
+        }
+    }
+
     init() {
         uploader = ICloudUploader()
-        uploader.onActivity = { [weak self] in self?.note($0) }
+        uploader.onState = { [weak self] in self?.iCloud = $0 }
         uploader.recheck = { [weak self] in self?.syncSoon(after: 0) }
         do {
             try Self.makeBackupsFolder()
@@ -117,12 +136,14 @@ final class SyncController: ObservableObject {
     private func cycle(_ options: MergeOptions) async throws {
         let safari = self.safari
         let s = try await Self.offMain { try safari.snapshot() }
+        counts[0] = s.tree.bookmarkCount
         guard !paused else { status = .paused; return }
         uploader.check(pending: s.pendingUploads)
         guard let instance else { status = .waitingForChrome; return }
         let c = try await chrome.tree()
         // Another profile connected meanwhile: that tree isn't the one `instance` has a baseline for.
         guard self.instance == instance else { again = true; return }
+        counts[1] = c.tree.bookmarkCount
 
         // A different Chrome profile has unrelated IDs, so it needs its own first sync.
         var options = options
@@ -131,7 +152,7 @@ final class SyncController: ObservableObject {
             if Paths.sandboxHome != nil, let m = ProcessInfo.processInfo.environment["BOOKMARKSYNC_FIRST_SYNC"].flatMap(FirstSync.init) { options = .init(firstSync: m) } else {
                 status = .needsFirstSync(try await Self.offMain {
                     Dictionary(uniqueKeysWithValues: FirstSync.allCases.map { mode in
-                        (mode, Self.describe(Merger.merge(base: Baseline(), safari: s.tree, chrome: c.tree, options: .init(firstSync: mode))))
+                        (mode, Preview(Merger.merge(base: Baseline(), safari: s.tree, chrome: c.tree, options: .init(firstSync: mode))))
                     })
                 })
                 return
@@ -146,7 +167,13 @@ final class SyncController: ObservableObject {
             for side in Side.allCases {
                 let trees = side == .safari ? (here: s.tree, there: c.tree) : (here: c.tree, there: s.tree)
                 let n = plan.deletions(on: side), emptied = n > 1 && trees.there.bookmarkCount == 0
-                if n > max(10, trees.here.bookmarkCount / 5) || emptied, n > approved[side.rawValue] { status = .needsApproval(from: side.other, count: n); return }
+                if n > max(10, trees.here.bookmarkCount / 5) || emptied, n > approved[side.rawValue] {
+                    let missing = plan.ops[side.rawValue].filter { $0.verb == .delete && $0.kind == .bookmark }.map { op in
+                        SyncRecord.Item(title: trees.here.nodes[op.ref]?.title ?? "", url: trees.here.nodes[op.ref]?.url)
+                    }
+                    status = .needsApproval(from: side.other, missing: missing.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending })
+                    return
+                }
             }
         }
 
@@ -175,7 +202,11 @@ final class SyncController: ObservableObject {
                 let done = results
                 let record = try await Self.offMain { SyncRecord(plan: plan, safari: s.tree, chrome: c.tree, results: done, firstSync: chosen.firstSync) }
                 history.add(record)
-                log(plan, results, record: record.id)
+            }
+            for s in 0...1 {
+                for (op, r) in zip(plan.ops[s], results[s]) where r.ok && op.kind == .bookmark {
+                    if op.verb == .create { counts[s]? += 1 } else if op.verb == .delete { counts[s]? -= 1 }
+                }
             }
         }
         let next = Merger.nextBaseline(plan: plan, results: results, chromeInstance: instance)
@@ -184,6 +215,7 @@ final class SyncController: ObservableObject {
             baseline = next
         }
         approved = (0...1).map { s in zip(plan.ops[s], results[s]).filter { $0.verb == .delete && $0.kind == .bookmark && !$1.ok }.count }
+        refused = (0...1).map { s in next.entries.values.lazy.filter { $0.sides[s] == nil }.count }
         lastSync = Date()
         let failed = results.joined().filter { !$0.ok && $0.permanent != true }
         if chromeChanged {
@@ -208,39 +240,6 @@ final class SyncController: ObservableObject {
     private nonisolated static func save(_ baseline: Baseline) throws {
         try JSONEncoder().encode(baseline).write(to: Paths.baseline, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Paths.baseline.path)
-    }
-
-    // MARK: - Reporting
-
-    nonisolated static func describe(_ plan: MergePlan) -> String {
-        Side.allCases.map { s in
-            let parts = [(plan.count(.create, on: s), "added"), (plan.count(.update, on: s), "edited"), (plan.count(.move, on: s), "moved"), (plan.count(.delete, on: s), "deleted")].filter { $0.0 > 0 }
-            return "\(s.name): " + (parts.isEmpty ? "no changes" : parts.map { "\($0.0) \($0.1)" }.joined(separator: ", "))
-        }.joined(separator: " · ")
-    }
-
-    private func log(_ plan: MergePlan, _ results: [[OpResult]], record: UUID) {
-        for s in Side.allCases where !plan.ops[s.rawValue].isEmpty {
-            let ops = plan.ops[s.rawValue]
-            let failed = results[s.rawValue].filter { !$0.ok }
-            var text: String
-            if ops.count == 1 {
-                let verb = [Op.Verb.create: "Added", .update: "Edited", .move: "Moved", .delete: "Deleted"][ops[0].verb]!
-                text = "\(verb) \(ops[0].title.map { "“\($0)”" } ?? "1 item") in \(s.name)"
-            } else { text = "\(ops.count) changes in \(s.name)" }
-            if let f = failed.first { text += " (\(failed.count) failed: \(f.error ?? "unknown"))" }
-            note(text, record: record)
-        }
-    }
-
-    func clearHistory() {
-        activity = []
-        history.clear()
-    }
-
-    private func note(_ text: String, record: UUID? = nil) {
-        activity.insert(Activity(text: text, record: record), at: 0)
-        activity = Array(activity.prefix(20))
     }
 
     // MARK: - Backups
@@ -288,13 +287,17 @@ final class SyncController: ObservableObject {
 
     func openAccessSettings() { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!) }
     func revealExtension() { NSWorkspace.shared.activateFileViewerSelecting([Paths.extensionFolder]) }
+    func openChrome() {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") else { return }
+        NSWorkspace.shared.openApplication(at: url, configuration: .init())
+    }
     func openBackups() { try? Self.makeBackupsFolder(); NSWorkspace.shared.open(Paths.backups) }
 
     var launchAtLogin: Bool {
         get { SMAppService.mainApp.status == .enabled }
         set {
-            objectWillChange.send()
-            do { if newValue { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { note("Couldn't change Open at Login: \(error.localizedDescription)") }
+            loginItemError = nil
+            do { if newValue { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { loginItemError = error.localizedDescription }
         }
     }
 }

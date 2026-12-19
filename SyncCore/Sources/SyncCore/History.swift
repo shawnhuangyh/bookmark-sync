@@ -46,6 +46,29 @@ public struct SyncRecord: Codable, Equatable, Identifiable, Sendable {
     }
     public var failures: Int { rows.lazy.filter { $0.sides.contains { $0.error != nil } }.count }
 
+    /// One line for lists, such as "Added “Swift Forums” to Chrome" or "12 changes in Safari and Chrome".
+    public var headline: String {
+        if firstSync != nil { return "First sync" }
+        let touched = Side.allCases.filter { s in rows.contains { !$0.sides[s.rawValue].verbs.isEmpty } }
+        let changes = touched.first.map { s in rows.map { $0.sides[s.rawValue] } } ?? []
+        let verbs = Set(changes.map { c in [Op.Verb.create, .delete, .update, .move].first(where: c.verbs.contains) })
+        let failed = changes.lazy.filter { $0.error != nil }.count
+        guard touched.count == 1, verbs.count == 1, let verb = verbs.first ?? nil, failed == 0 || failed == rows.count else {
+            return "\(rows.count.formatted()) \(rows.count == 1 ? "change" : "changes") in \(touched.map(\.name).joined(separator: " and "))"
+        }
+        let kinds = Set(rows.map(\.kind)), noun = kinds.count > 1 ? "item" : kinds.first == .folder ? "folder" : "bookmark"
+        // A refused create leaves nothing on its own side, so look at both.
+        let title = rows.count == 1 ? ([touched[0], touched[0].other].lazy.compactMap { rows[0].sides[$0.rawValue].after ?? rows[0].sides[$0.rawValue].before }.first?.title ?? "") : ""
+        let what = title.isEmpty ? "\(rows.count.formatted()) \(noun)\(rows.count == 1 ? "" : "s")" : "“\(title)”"
+        let (done, infinitive, preposition) = switch verb {
+        case .create: ("Added", "add", "to")
+        case .delete: ("Deleted", "delete", "from")
+        case .update: ("Edited", "edit", "in")
+        case .move: changes.allSatisfy { $0.movedFrom == nil } && failed == 0 ? ("Reordered", "reorder", "in") : ("Moved", "move", "in")
+        }
+        return "\(failed > 0 ? "Couldn't \(infinitive)" : done) \(what) \(preposition) \(touched[0].name)"
+    }
+
     /// Describes a run from its plan, the trees the plan was made from, and what each browser reported.
     public init(plan: MergePlan, safari: FlatTree, chrome: FlatTree, results: [[OpResult]], firstSync: FirstSync? = nil, id: UUID = UUID(), date: Date = Date()) {
         self.id = id

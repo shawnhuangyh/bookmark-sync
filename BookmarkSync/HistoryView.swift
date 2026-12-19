@@ -2,166 +2,89 @@ import AppKit
 import SwiftUI
 import SyncCore
 
-/// The Sync History window: past syncs on the left, the selected one on the right as a diff with
-/// Safari and Chrome side by side, like a side-by-side diff in a code editor.
-@MainActor
-final class HistoryWindow: NSObject, NSWindowDelegate {
-    private let history: HistoryStore
-    private let selection = HistorySelection()
-    private var window: NSWindow?
+// MARK: - One sync in a list
 
-    init(history: HistoryStore) { self.history = history }
-
-    /// Opens the window, showing `record` if given.
-    func show(_ record: UUID? = nil) {
-        if let record { selection.id = record }
-        let window = self.window ?? make()
-        self.window = window
-        // While the window is open the app is in the Dock and ⌘-Tab, so it can't get lost behind others.
-        NSApp.setActivationPolicy(.regular)
-        NSApp.activate()
-        window.makeKeyAndOrderFront(nil)
-    }
-
-    func windowWillClose(_ notification: Notification) { NSApp.setActivationPolicy(.accessory) }
-
-    private func make() -> NSWindow {
-        let host = NSHostingController(rootView: HistoryView(history: history, selection: selection))
-        host.sceneBridgingOptions = [.toolbars, .title]
-        host.sizingOptions = [.minSize]
-        let w = NSWindow(contentViewController: host)
-        w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        w.toolbarStyle = .unified
-        w.title = "Sync History"
-        w.isReleasedWhenClosed = false
-        w.delegate = self
-        w.setContentSize(NSSize(width: 1040, height: 660))
-        w.center()
-        w.setFrameAutosaveName("SyncHistory")
-        return w
-    }
-}
-
-final class HistorySelection: ObservableObject {
-    @Published var id: UUID?
-}
-
-// MARK: - Window content
-
-struct HistoryView: View {
-    @ObservedObject var history: HistoryStore
-    @ObservedObject var selection: HistorySelection
-    @State private var filter = ""
-
-    var body: some View {
-        NavigationSplitView {
-            HistorySidebar(records: history.records, selection: $selection.id)
-                .navigationSplitViewColumnWidth(min: 210, ideal: 240, max: 340)
-        } detail: {
-            if let record = history.records.first(where: { $0.id == selection.id }) {
-                DiffView(record: record, filter: filter)
-            } else if history.records.isEmpty {
-                ContentUnavailableView("No Changes Yet", systemImage: "arrow.left.arrow.right", description: Text("Each sync that changes a bookmark shows up here."))
-            } else {
-                ContentUnavailableView("No Sync Selected", systemImage: "arrow.left.arrow.right", description: Text("Choose a sync to see what it changed."))
-            }
-        }
-        .searchable(text: $filter, placement: .toolbar, prompt: "Filter by title or URL")
-        .navigationTitle("Sync History")
-        .frame(minWidth: 760, minHeight: 420)
-        .onAppear(perform: selectNewest)
-        .onChange(of: history.records.first?.id) { selectNewest() }
-    }
-
-    private func selectNewest() {
-        if selection.id == nil || !history.records.contains(where: { $0.id == selection.id }) { selection.id = history.records.first?.id }
-    }
-}
-
-private struct HistorySidebar: View {
-    let records: [SyncRecord]
-    @Binding var selection: UUID?
-
-    var body: some View {
-        List(selection: $selection) {
-            ForEach(days, id: \.day) { group in
-                Section(Self.title(group.day)) {
-                    ForEach(group.records) { RecordRow(record: $0) }
-                }
-            }
-        }
-    }
-
-    /// Records are newest first, so each day's records are next to each other.
-    private var days: [(day: Date, records: [SyncRecord])] {
-        var out: [(day: Date, records: [SyncRecord])] = []
-        for r in records {
-            let day = Calendar.current.startOfDay(for: r.date)
-            if out.last?.day == day { out[out.count - 1].records.append(r) } else { out.append((day, [r])) }
-        }
-        return out
-    }
-
-    private static func title(_ day: Date) -> String {
-        if Calendar.current.isDateInToday(day) { return "Today" }
-        if Calendar.current.isDateInYesterday(day) { return "Yesterday" }
-        return day.formatted(date: .abbreviated, time: .omitted)
-    }
-}
-
-private struct RecordRow: View {
+/// What a sync did, when, and how much it changed in each browser.
+struct RecordRow: View {
     let record: SyncRecord
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text(record.date, format: .dateTime.hour().minute()).font(.system(size: 13, weight: .semibold))
-                if record.firstSync != nil {
-                    Text("First Sync").font(.system(size: 10, weight: .medium)).padding(.horizontal, 5).padding(.vertical, 1).background(.quaternary, in: Capsule())
-                }
-                Spacer(minLength: 0)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 5) {
                 if record.failures > 0 {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).help("\(record.failures) changes couldn't be made")
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        .help("\(record.failures) \(record.failures == 1 ? "change" : "changes") couldn't be made")
+                }
+                Text(record.headline).lineLimit(1)
+            }
+            HStack(spacing: 10) {
+                Text(Self.when(record.date)).foregroundStyle(.secondary)
+                ForEach(Side.allCases, id: \.self) { side in
+                    let counts = record.counts(on: side)
+                    if counts.values.contains(where: { $0 > 0 }) {
+                        HStack(spacing: 4) {
+                            Image(nsImage: Browser.icon(side)).resizable().frame(width: 12, height: 12).accessibilityLabel(side.name)
+                            ChangeCounts(counts: counts, side: side)
+                        }
+                    }
                 }
             }
-            ForEach(Side.allCases, id: \.self) { side in
-                HStack(spacing: 6) {
-                    Text(side.name).foregroundStyle(.secondary).frame(width: 46, alignment: .leading)
-                    ChangeCounts(record: record, side: side)
-                }
-                .font(.system(size: 11))
-            }
+            .font(.system(size: 11))
+            .lineLimit(1)
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, 2)
+    }
+
+    /// "16:12", "Yesterday 09:30", "17 Dec 10:02"
+    private static func when(_ date: Date) -> String {
+        let time = date.formatted(date: .omitted, time: .shortened)
+        if Calendar.current.isDateInToday(date) { return time }
+        if Calendar.current.isDateInYesterday(date) { return "Yesterday \(time)" }
+        return "\(date.formatted(.dateTime.day().month(.abbreviated))) \(time)"
     }
 }
 
-/// "+2 ~1 →1 −1", coloured like a code editor's change markers.
-private struct ChangeCounts: View {
-    let record: SyncRecord
+/// "+2 ~1 →1 −1", coloured like a code editor's change markers, or "2 added  1 edited" in words.
+struct ChangeCounts: View {
+    let counts: [Op.Verb: Int]
     let side: Side
+    var inWords = false
     @Environment(\.backgroundProminence) private var prominence
 
     var body: some View {
-        let parts = Tone.changes.compactMap { t in t.verb.map { (t, record.count($0, on: side)) } }.filter { $0.1 > 0 }
+        let parts = Tone.changes.compactMap { t in t.verb.map { (t, counts[$0] ?? 0) } }.filter { $0.1 > 0 }
         if parts.isEmpty {
-            Text("No changes").foregroundStyle(.tertiary)
+            Text("No changes").foregroundStyle(.secondary)
         } else {
-            HStack(spacing: 7) {
+            HStack(spacing: 6) {
                 ForEach(parts, id: \.0) { tone, n in
-                    Text("\(tone.marker)\(n)").monospacedDigit().fontWeight(.medium)
+                    Text(inWords ? "\(n.formatted()) \(tone.word)" : "\(tone.marker)\(n.formatted())").monospacedDigit().fontWeight(.medium)
                         .foregroundStyle(prominence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(tone.color))
-                        .help("\(n) \(tone.label) \(side.name)")
+                        .help("\(n.formatted()) \(tone.label) \(side.name)")
                 }
             }
         }
+    }
+}
+
+extension SyncRecord {
+    func counts(on side: Side) -> [Op.Verb: Int] {
+        Dictionary(uniqueKeysWithValues: Tone.changes.compactMap(\.verb).map { ($0, count($0, on: side)) })
+    }
+}
+
+extension SyncRecord.Row {
+    func matches(_ text: String) -> Bool {
+        sides.contains { c in [c.before, c.after].contains { item in item.map { $0.title.localizedCaseInsensitiveContains(text) || $0.url?.localizedCaseInsensitiveContains(text) == true } ?? false } }
     }
 }
 
 // MARK: - The diff
 
-private struct DiffView: View {
+/// One sync as a diff with Safari and Chrome side by side, like a side-by-side diff in a code editor.
+struct DiffView: View {
     let record: SyncRecord
+    /// Shows only the rows that match, if not empty.
     let filter: String
 
     private struct FolderGroup: Identifiable {
@@ -172,29 +95,32 @@ private struct DiffView: View {
 
     var body: some View {
         let groups = self.groups
-        VStack(spacing: 0) {
-            Columns { side in ColumnHeader(record: record, side: side) }
-            Divider()
+        Group {
             if groups.isEmpty {
-                ContentUnavailableView.search(text: filter).frame(maxHeight: .infinity)
+                ContentUnavailableView.search(text: filter).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 0, pinnedViews: .sectionHeaders) {
+                    LazyVStack(spacing: 0) {
                         ForEach(groups) { group in
-                            Section {
-                                ForEach(group.rows) { row in
-                                    Columns { side in DiffCell(change: row.sides[side.rawValue], kind: row.kind, side: side) }
-                                    Divider().opacity(0.6)
-                                }
-                            } header: {
-                                FolderHeader(paths: record.folders[group.folder] ?? [[], []])
+                            FolderHeader(paths: record.folders[group.folder] ?? [[], []])
+                            ForEach(group.rows) { row in
+                                Columns { side in DiffCell(change: row.sides[side.rawValue], kind: row.kind, side: side) }
+                                Divider().opacity(0.6)
                             }
                         }
                     }
+                    .padding(.top, 10)
                 }
                 .id(record.id)
             }
         }
+        .topBar {
+            Columns { side in ColumnHeader(record: record, side: side) }
+                .glass(in: Capsule())
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+        }
+        .navigationTitle(record.headline)
         .navigationSubtitle(subtitle)
     }
 
@@ -211,16 +137,11 @@ private struct DiffView: View {
 
     /// Rows come grouped by folder; filtering keeps the grouping.
     private var groups: [FolderGroup] {
-        let f = filter.trimmingCharacters(in: .whitespaces)
         var out: [FolderGroup] = []
-        for row in record.rows where f.isEmpty || Self.matches(row, f) {
+        for row in record.rows where filter.isEmpty || row.matches(filter) {
             if out.last?.folder == row.folder { out[out.count - 1].rows.append(row) } else { out.append(FolderGroup(id: "\(out.count) \(row.folder)", folder: row.folder, rows: [row])) }
         }
         return out
-    }
-
-    private static func matches(_ row: SyncRecord.Row, _ f: String) -> Bool {
-        row.sides.contains { c in [c.before, c.after].contains { item in item.map { $0.title.localizedCaseInsensitiveContains(f) || $0.url?.localizedCaseInsensitiveContains(f) == true } ?? false } }
     }
 }
 
@@ -247,9 +168,9 @@ private struct ColumnHeader: View {
             Image(nsImage: Browser.icon(side)).resizable().frame(width: 20, height: 20)
             Text(side.name).font(.system(size: 13, weight: .semibold))
             Spacer(minLength: 8)
-            ChangeCounts(record: record, side: side).font(.system(size: 12))
+            ChangeCounts(counts: record.counts(on: side), side: side).font(.system(size: 12))
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 16)
         .padding(.vertical, 8)
     }
 }
@@ -267,7 +188,7 @@ private struct FolderHeader: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
         }
-        .background(.bar)
+        .background(.quaternary.opacity(0.5))
         .overlay(alignment: .bottom) { Divider() }
     }
 }
@@ -406,14 +327,17 @@ private enum Tone: Hashable {
         }
     }
 
-    var label: String {
+    var word: String {
         switch self {
-        case .added: "added to"
-        case .edited: "edited in"
-        case .moved: "moved in"
-        default: "deleted from"
+        case .added: "added"
+        case .edited: "edited"
+        case .moved: "moved"
+        default: "deleted"
         }
     }
+
+    /// "added to", "deleted from", …
+    var label: String { "\(word) \(self == .added ? "to" : self == .deleted ? "from" : "in")" }
 
     func help(_ side: Side) -> String {
         switch self {
