@@ -124,6 +124,36 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual((w.safari.plist["Children"] as! [NSDictionary]).map { $0["Title"] as? String }, ["History", "BookmarksBar", "BookmarksMenu", "com.apple.ReadingList", nil, nil])
     }
 
+    /// Safari's Bookmarks Menu is always there, even when it's empty and Safari doesn't show it.
+    func testBookmarksMenuFolderInChromeFillsSafarisEmptyMenu() throws {
+        func menu(_ w: World) -> [String] {
+            let kids = w.safari.plist["Children"] as! [NSDictionary]
+            XCTAssertEqual(kids.filter { ["Bookmarks Menu", "BookmarksMenu"].contains($0["Title"] as? String) }.count, 1, "a second Bookmarks Menu")
+            return (kids.first { $0["Title"] as? String == "BookmarksMenu" }!["Children"] as! [NSDictionary]).map { ($0["URIDictionary"] as! NSDictionary)["title"] as! String }
+        }
+        // On a first sync.
+        var w = World(try Fixture.make())
+        _ = w.chrome.apply([Op(verb: .create, ref: "new:f", kind: .folder, parent: RootRef.other, title: "Bookmarks Menu"),
+                            Op(verb: .create, ref: "new:n", kind: .bookmark, parent: "new:f", title: "N", url: "https://n.example/")])
+        try w.sync(.init(firstSync: .merge))
+        XCTAssertEqual(menu(w), ["N"])
+        XCTAssertTrue(try w.sync().isEmpty)
+        // Emptied in Safari while something was added to it in Chrome.
+        w = World(try Fixture.make(menu: [Fixture.leaf("M", "https://m.example/")]))
+        try w.sync(.init(firstSync: .merge))
+        try w.safari.edit([Op(verb: .delete, ref: w.safariID("M"), kind: .bookmark)])
+        _ = w.chrome.apply([Op(verb: .create, ref: "new:n", kind: .bookmark, parent: w.chromeID("Bookmarks Menu"), title: "N", url: "https://n.example/")])
+        try w.sync()
+        XCTAssertEqual(menu(w), ["N"])
+        XCTAssertEqual(w.s, w.c)
+        XCTAssertTrue(try w.sync().isEmpty)
+        // An empty menu isn't copied to Chrome.
+        w = World(try Fixture.make(other: [Fixture.leaf("T", "https://t.example/")]))
+        try w.sync(.init(firstSync: .merge))
+        XCTAssertEqual(w.c, ["root:bar", "root:other", "  T|https://t.example/"])
+        XCTAssertTrue(try w.sync().isEmpty)
+    }
+
     func testStoreRefusesStaleLockedMigratingAndForeignFiles() throws {
         let s = try Fixture.make(bar: [Fixture.leaf("A", "https://a.example/")])
         let op = Op(verb: .create, ref: "new:b", kind: .bookmark, parent: RootRef.bar, title: "B", url: "https://b.example/")
@@ -176,10 +206,11 @@ final class SyncTests: XCTestCase {
 
     // MARK: - Fuzz
 
-    func randomEdits(_ t: FlatTree, _ g: inout RNG, count: Int, refusable: Bool, run: ([Op]) throws -> FlatTree) rethrows {
+    func randomEdits(_ t: FlatTree, _ g: inout RNG, count: Int, refusable: Bool, menu: Bool = false, run: ([Op]) throws -> FlatTree) rethrows {
         var t = t
         for _ in 0..<count {
-            let ids = t.nodes.keys.sorted(), folders = RootRef.all + ids.filter { t.nodes[$0]!.kind == .folder }
+            let ids = t.nodes.keys.filter { !t.nodes[$0]!.permanent }.sorted()
+            let folders = RootRef.all + (menu ? t.nodes.keys.sorted() : ids).filter { t.nodes[$0]!.kind == .folder }
             let p = folders.randomElement(using: &g)!, after = ([nil] + (t.children[p] ?? []).map { $0 as String? }).randomElement(using: &g)!
             let n = Int.random(in: 0..<40, using: &g)
             let pick = ids.randomElement(using: &g)
@@ -198,6 +229,28 @@ final class SyncTests: XCTestCase {
                 func go(_ i: String) { all.append(i); (t.children[i] ?? []).forEach(go) }
                 go(x)
                 t = try run(all.reversed().map { Op(verb: .delete, ref: $0, kind: t.nodes[$0]!.kind) })
+            }
+        }
+    }
+
+    /// Chrome may rename, move or delete its "Bookmarks Menu" folder, and Safari can't follow. So: syncing
+    /// must settle, with the same bookmarks in both browsers.
+    func testFuzzBookmarksMenu() throws {
+        for seed in 0..<60 {
+            var g = RNG(s: UInt64(seed))
+            let w = World(try Fixture.make(menu: seed % 2 == 0 ? [] : [Fixture.leaf("M", "https://m.example/")]))
+            defer { try? FileManager.default.removeItem(at: w.safari.url.deletingLastPathComponent()) }
+            func links(_ o: [String]) -> [String] { o.filter { !$0.hasSuffix("|folder") }.map { $0.trimmingCharacters(in: .whitespaces) }.sorted() }
+            if seed % 3 == 0 { _ = w.chrome.apply([Op(verb: .create, ref: "new:m", kind: .folder, parent: RootRef.other, title: "Bookmarks Menu")]) }
+            for round in 0..<6 {
+                let label = "seed \(seed) round \(round)"
+                try randomEdits(try w.safari.snapshot().tree, &g, count: 4, refusable: false, menu: true) { try w.safari.edit($0); return try w.safari.snapshot().tree }
+                randomEdits(w.chrome.tree, &g, count: 4, refusable: false) { _ = w.chrome.apply($0); return w.chrome.tree }
+                try w.sync(round == 0 ? .init(firstSync: .merge) : .init())
+                var left = 4
+                while left > 0, try !w.sync().isEmpty { left -= 1 }
+                XCTAssertGreaterThan(left, 0, label + " doesn't settle")
+                XCTAssertEqual(links(w.s), links(w.c), label)
             }
         }
     }

@@ -15,7 +15,7 @@ public enum ChromeFile {
             let roots = try JSONDecoder().decode(File.self, from: Data(contentsOf: url)).roots
             guard roots.bar != nil || roots.other != nil else { continue }
             var other = (roots.other?.children ?? []).map(convert)
-            if let m = roots.mobile, m.children?.isEmpty == false {
+            if let m = roots.mobile {
                 var folder = convert(m)
                 folder.title = "Mobile Bookmarks"
                 folder.permanent = true

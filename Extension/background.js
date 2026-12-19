@@ -83,9 +83,10 @@ async function snapshot() {
   if (importing) throw new Error("Chrome is importing bookmarks");
   const { bar, other, mobile } = await roots();
   const tree = { bar: bar.children.flatMap(convert), other: other.children.flatMap(convert) };
-  // Bookmarks saved in Chrome on a phone live here. Safari shows them as an ordinary folder.
-  if (mobile?.children?.length) {
-    tree.other.push({ id: mobile.id, kind: "folder", title: "Mobile Bookmarks", permanent: true, children: mobile.children.flatMap(convert) });
+  // Bookmarks saved in Chrome on a phone live here. Safari shows them as an ordinary folder. Sent even
+  // when empty, so that folder can match it; the app doesn't copy an empty one.
+  if (mobile) {
+    tree.other.push({ id: mobile.id, kind: "folder", title: "Mobile Bookmarks", permanent: true, children: (mobile.children ?? []).flatMap(convert) });
   }
   return tree;
 }

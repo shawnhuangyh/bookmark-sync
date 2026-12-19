@@ -72,6 +72,8 @@ public enum Merger {
             let k = n[0] != nil ? 0 : 1, o = 1 - k
             parent[pair] = p[k]!
             guard let e else {
+                // A browser-owned folder nobody uses. Something moved into it would still bring it back.
+                if n[k]!.permanent, (trees[k].children[n[k]!.id] ?? []).isEmpty { continue }
                 // New on one side. Dropped only if the user chose to replace this side at first sync.
                 let replaced = (options.firstSync == .keepSafari && k == 1) || (options.firstSync == .keepChrome && k == 0)
                 if !replaced { keep.insert(pair) }

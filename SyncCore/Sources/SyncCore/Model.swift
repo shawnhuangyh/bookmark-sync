@@ -22,7 +22,8 @@ public struct Node: Codable, Equatable, Sendable {
     public var title: String
     public var url: String?
     /// A browser-owned folder (Chrome's Mobile Bookmarks, Safari's Bookmarks Menu). Its contents
-    /// sync, but the folder itself can't be renamed, moved or deleted on that side.
+    /// sync, but the folder itself can't be renamed, moved or deleted on that side. Reported even when
+    /// empty (the browsers hide it then), and copied to the other browser only once it holds something.
     public var permanent: Bool?
     public var children: [Node]?
 

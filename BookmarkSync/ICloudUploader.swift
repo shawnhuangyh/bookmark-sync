@@ -90,6 +90,7 @@ final class ICloudUploader {
         }
         launched = app
         onActivity("Opened Safari in the background to upload to iCloud")
+        recheck() // The journal may have emptied while Safari was opening.
         deadline = Task { [weak self] in
             try? await Task.sleep(for: Self.patience)
             guard let self, !Task.isCancelled, self.launched != nil else { return }

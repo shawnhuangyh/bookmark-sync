@@ -21,6 +21,7 @@ public enum BookmarkHTML {
             let pad = String(repeating: "    ", count: depth)
             for id in tree.children[parent] ?? [] {
                 guard let n = tree.nodes[id] else { continue }
+                if n.permanent, (tree.children[id] ?? []).isEmpty { continue }
                 if n.kind == .folder {
                     out += "\(pad)<DT><H3>\(escape(n.title))</H3>\n\(pad)<DL><p>\n"
                     items(in: id, depth: depth + 1)

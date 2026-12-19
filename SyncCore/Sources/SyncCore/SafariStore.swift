@@ -130,7 +130,7 @@ public final class SafariStore: Sendable {
                 return Node(id: uuid(n), kind: .bookmark, title: (n["URIDictionary"] as? NSDictionary)?["title"] as? String ?? "", url: u)
             }
             var other = list(root).filter { !isSystem($0) }.compactMap(convert)
-            if let menu, var m = convert(menu), m.children?.isEmpty == false {
+            if let menu, var m = convert(menu) { // Even when empty, so a folder in Chrome can match it.
                 m.title = "Bookmarks Menu"; m.permanent = true
                 other.insert(m, at: 0)
             }

@@ -91,13 +91,13 @@ extension SafariStore {
     @discardableResult func edit(_ ops: [Op]) throws -> [OpResult] { try apply(ops, expecting: snapshot().fingerprint) { _ in } }
 }
 
-/// Comparable outline. `refused` hides bookmarks Chrome can't store.
+/// Comparable outline, without bookmarks Chrome can't store and empty browser-owned folders.
 func outline(_ t: FlatTree) -> [String] {
     var out: [String] = []
     func go(_ p: String, _ d: String) {
         for id in t.children[p] ?? [] {
             let n = t.nodes[id]!
-            if n.url?.hasPrefix("bad:") == true { continue }
+            if n.url?.hasPrefix("bad:") == true || n.permanent && t.children[id]!.isEmpty { continue }
             out.append("\(d)\(n.title)|\(normalizedURL(n.url) ?? "folder")")
             go(id, d + "  ")
         }
