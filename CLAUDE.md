@@ -44,7 +44,7 @@ scripts/build-app.sh [xcodebuild args]   # Release, universal -> dist/BookmarkSy
 Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-sync-host ⇄ (unix socket sync.sock) ⇄ BookmarkSync.app ⇄ Bookmarks.plist ⇄ Safari
 ```
 
-**All decisions are made in Swift.** `background.js` is a thin adapter. It answers `getTree` (a snapshot) and `apply` (runs ops) and sends a debounced `changed` event. `bookmark-sync-host` is a dumb frame pipe. Both legs use Chrome's native-messaging framing (4-byte little-endian length + JSON, `Wire`), so the host forwards frames unchanged. When the host reaches the app it sends `hello?`, so the extension re-announces its `instance` ID. The app accepts one Chrome connection at a time.
+**All decisions are made in Swift.** `background.js` is a thin adapter. It handles one request at a time, across reconnections too. It answers `getTree` (a snapshot) and `apply` (runs ops) and sends a debounced `changed` event. `bookmark-sync-host` is a dumb frame pipe. Both legs use Chrome's native-messaging framing (4-byte little-endian length + JSON, `Wire`), so the host forwards frames unchanged. When the host reaches the app it sends `hello?`, so the extension re-announces its `instance` ID. The app accepts one Chrome connection at a time.
 
 **Chrome is written only through the extension**, never by editing its `Bookmarks` file. Chrome holds bookmarks in memory and overwrites that file, Chrome Sync ignores edits it didn't make (its `sync_metadata` would re-merge and bring deletions back), and newer Chrome also keeps an encrypted copy. AppleScript can't reorder or move, and it deletes folders with their contents.
 
@@ -67,7 +67,7 @@ Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-syn
   - A failed reorder keeps the folder's old `order`. The merged order would make the browser that missed it look like the one just reordered.
   - `permanent: true` (such as an invalid URL) isn't retried: a refused create records that side as `nil`, and a refused update records each side as it is.
 - **Speed:** a library can hold thousands of items in one folder, so the matching, ordering and record steps must stay near-linear. `match` buckets look-alikes by key and takes the first one in browser order. `mergeOrder` and `SyncRecord` thread items into place instead of calling `firstIndex`/`insert`. `URLKey` memoises `normalizedURL`, and the Safari journal is indexed by bookmark. When rewriting one of these, compare old and new plans and records on random trees with many look-alikes: the fuzz test alone rarely has two equal candidates in one folder.
-- **History.swift**: `SyncRecord(plan:safari:chrome:results:)` describes one run for the History window. It has one `Row` per pair that got an op, with each side's before/after values, verbs, error, and `movedFrom`. Rows are grouped by folder in merged-tree order, and deleted items go back where they were. `folders` holds each folder's path per side. It reads `MergePlan.pairOf`, as `nextBaseline` does.
+- **History.swift**: `SyncRecord(plan:safari:chrome:results:)` describes one run for the History window. It has one `Row` per pair that got an op, with each side's before/after values, verbs, error, and `movedFrom`. `count` leaves out what failed. Rows are grouped by folder in merged-tree order, and deleted items go back where they were. `folders` holds each folder's path per side. It reads `MergePlan.pairOf`, as `nextBaseline` does.
 - **Op semantics** must match in three implementations: `SafariStore.Document.apply`, `background.js` `apply()`, and `FakeChrome` in `SyncCore/Tests/SyncCoreTests/Support.swift`. The rules:
   - `ref` is a browser ID, a root, or `new:<pair>` for an item created earlier in the same run.
   - `after: nil` means "first".
@@ -103,14 +103,14 @@ Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-syn
 - **A cycle:**
   1. Snapshot Safari and fetch Chrome's tree (with its stamp).
   2. With no valid baseline, show the three first-sync previews and stop.
-  3. Mass-deletion guard: if more than `max(10, total/5)` bookmarks would be deleted, ask first. The user can approve or restore. `approved` holds how many deletions per side need no further question: the number approved, then those that failed and are being retried.
-  4. Back up Chrome, apply to Safari (backing it up first), then apply to Chrome with the stamp.
+  3. Mass-deletion guard: if more than `max(10, total/5)` bookmarks would be deleted, or the other browser has none left, ask first. The user can approve or restore. `approved` holds how many deletions per side need no further question: the number approved, then those that failed and are being retried.
+  4. Back up Chrome, apply to Safari (backing it up first), then apply to Chrome with the stamp. Just before Chrome, save the baseline as if Chrome did nothing, so quitting half-way leaves a failed run to retry rather than deletions to copy.
   5. Save the baseline.
 
   Parsing, merging, writing and building the record run in `offMain` (a detached task), so the menu stays responsive with big libraries. Anything called from there must be `nonisolated`, and `SafariStore` is `Sendable` for that reason.
 - **Backups:** they go to `Backups/`. Safari's are copies of `Bookmarks.plist`. Chrome's are bookmark HTML files (`BookmarkHTML`), restored by importing them in Chrome. The first-ever backup of each kind (`<Browser> original.*`, any extension) is kept, plus the 50 latest. A backup identical to the latest is skipped, so a sync that keeps failing can't push out the older ones.
 - **`ICloudUploader`:** Safari's sync agent (`SafariBookmarksSyncAgent`) uploads the journal only when Safari asks it to. It rejects XPC requests from other apps ("Missing entitlement"), so private-API nudging doesn't work. Each cycle passes `Snapshot.pendingUploads` (the journal size; `nil` when iCloud is off) to the uploader:
-  - If edits are waiting and Safari is closed, it opens Safari hidden. Once the journal is empty it quits Safari again, unless the user has started using it.
+  - If edits are waiting and Safari is closed, it opens Safari hidden. Once the journal is empty it quits Safari again, unless the user has switched to it since (`used`).
   - Failed attempts back off: 10 minutes, doubling up to 6 hours.
   - When the journal empties, it posts a notification listing the edits this app wrote (`wrote(_:_:title:)`).
 

@@ -48,7 +48,7 @@ final class SyncController: ObservableObject {
         uploader.onActivity = { [weak self] in self?.note($0) }
         uploader.recheck = { [weak self] in self?.syncSoon(after: 0) }
         do {
-            try FileManager.default.createDirectory(at: Paths.backups, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try Self.makeBackupsFolder()
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: Paths.support.path)
             baseline = (try? Data(contentsOf: Paths.baseline)).flatMap { try? JSONDecoder().decode(Baseline.self, from: $0) }
             chrome.onInstance = { [weak self] i in MainActor.assumeIsolated { self?.instance = i; self?.failures = 0; self?.syncSoon(after: 0.5) } }
@@ -144,8 +144,9 @@ final class SyncController: ObservableObject {
         if known != nil {
             // Signing out of iCloud or Chrome can look like "everything was deleted". Ask first.
             for side in Side.allCases {
-                let n = plan.deletions(on: side), total = (side == .safari ? s.tree : c.tree).bookmarkCount
-                if n > max(10, total / 5), n > approved[side.rawValue] { status = .needsApproval(from: side.other, count: n); return }
+                let trees = side == .safari ? (here: s.tree, there: c.tree) : (here: c.tree, there: s.tree)
+                let n = plan.deletions(on: side), emptied = n > 1 && trees.there.bookmarkCount == 0
+                if n > max(10, trees.here.bookmarkCount / 5) || emptied, n > approved[side.rawValue] { status = .needsApproval(from: side.other, count: n); return }
             }
         }
 
@@ -157,6 +158,16 @@ final class SyncController: ObservableObject {
             results[0] = try await Self.offMain { try safari.apply(plan.ops[0], expecting: s.fingerprint, backup: Self.backUpSafari) }
             if s.pendingUploads != nil {
                 for (op, r) in zip(plan.ops[0], results[0]) where r.ok { uploader.wrote(r.id ?? op.ref, op.verb, title: op.title ?? s.tree.nodes[op.ref]?.title) }
+            }
+            if !plan.ops[1].isEmpty {
+                // Saved as if Chrome did nothing, before it's asked to: if the app quits half-way, the next
+                // launch still finishes the job, and doesn't take what's missing in Chrome for deletions.
+                let done = results
+                baseline = try await Self.offMain {
+                    let unfinished = Merger.nextBaseline(plan: plan, results: done, chromeInstance: instance)
+                    try Self.save(unfinished)
+                    return unfinished
+                }
             }
             (results[1], chromeChanged) = await chrome.apply(plan.ops[1], expecting: c.stamp)
             // Refused by Chrome with nothing for Safari, the run changed nothing: the retry is the history.
@@ -236,6 +247,10 @@ final class SyncController: ObservableObject {
 
     private nonisolated static let stampFormat = Date.VerbatimFormatStyle(format: "\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)).\(minute: .twoDigits).\(second: .twoDigits)", timeZone: .current, calendar: Calendar(identifier: .gregorian))
 
+    private nonisolated static func makeBackupsFolder() throws {
+        try FileManager.default.createDirectory(at: Paths.backups, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    }
+
     private nonisolated static func backUpSafari(_ data: Data) throws { try saveBackup(data, "Safari", "plist") }
     /// A bookmarks HTML file, which Chrome (and Safari) can import to restore it.
     private nonisolated static func backUpChrome(_ tree: FlatTree) throws {
@@ -246,6 +261,7 @@ final class SyncController: ObservableObject {
     /// latest, so a sync that keeps failing doesn't push out the older ones.
     private nonisolated static func saveBackup(_ data: Data, _ name: String, _ ext: String) throws {
         let fm = FileManager.default
+        try makeBackupsFolder() // The user may have deleted it.
         let names = try fm.contentsOfDirectory(atPath: Paths.backups.path)
         let original = names.first { $0.hasPrefix("\(name) original.") }, first = original == nil
         if let last = names.filter({ $0.hasPrefix(name + " 2") }).max() ?? original, (try? Data(contentsOf: Paths.backups.appending(path: last))) == data { return }
@@ -272,7 +288,7 @@ final class SyncController: ObservableObject {
 
     func openAccessSettings() { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!) }
     func revealExtension() { NSWorkspace.shared.activateFileViewerSelecting([Paths.extensionFolder]) }
-    func openBackups() { NSWorkspace.shared.open(Paths.backups) }
+    func openBackups() { try? Self.makeBackupsFolder(); NSWorkspace.shared.open(Paths.backups) }
 
     var launchAtLogin: Bool {
         get { SMAppService.mainApp.status == .enabled }

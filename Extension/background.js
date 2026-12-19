@@ -3,6 +3,8 @@ const HOST = "moe.shawn.bookmarksync";
 let port = null;
 let importing = false;
 let timer = null;
+// Requests run one at a time, also when a new connection replaces one that dropped during an `apply`.
+let queue = Promise.resolve();
 
 // Every bookmark event bumps this, so the app can tell whether Chrome changed after it read the tree.
 // A restarted worker starts a new epoch, which never matches an older stamp.
@@ -25,8 +27,7 @@ async function connect() {
     void chrome.runtime.lastError;
     if (port === p) port = null;
   });
-  let queue = Promise.resolve();
-  p.onMessage.addListener((m) => { queue = queue.then(() => handle(p, m)); });
+  p.onMessage.addListener((m) => { queue = queue.then(() => { if (port === p) return handle(p, m); }); });
   const instance = await instanceId();
   if (port === p) p.postMessage({ type: "hello", instance, version: chrome.runtime.getManifest().version });
 }

@@ -99,4 +99,27 @@ final class RetryTests: XCTestCase {
         XCTAssertFalse(try s.edit([Op(verb: .delete, ref: id, kind: .folder)])[0].ok)
         XCTAssertEqual(try inode(), was, "rewriting the file would look like a change in Safari and start another sync")
     }
+
+    /// The app saves this baseline before it asks Chrome for anything, in case it quits half-way.
+    func testQuittingWhileChromeIsWrittenLosesNothing() throws {
+        let w = try world(["A", "B", "C", "D"]), want = w.s
+        w.chrome.tree = FlatTree()
+        let s = try w.safari.snapshot(), plan = Merger.merge(base: w.base, safari: s.tree, chrome: w.chrome.tree, options: .init(restoreDeletions: true))
+        w.base = Merger.nextBaseline(plan: plan, results: [try w.safari.apply(plan.ops[0], expecting: s.fingerprint) { _ in }, []], chromeInstance: nil)
+        w.chrome.failAfter = 2
+        _ = w.chrome.apply(plan.ops[1]) // Chrome did this much, and nobody heard.
+        w.chrome.failAfter = .max
+        try w.sync()
+        XCTAssertEqual(w.s, want)
+        XCTAssertEqual(w.c, want)
+        XCTAssertTrue(try w.sync().isEmpty)
+    }
+
+    func testHistoryCountsOnlyWhatWasDone() throws {
+        let w = try world()
+        try w.safari.edit([create("D", in: RootRef.bar), create("E", in: RootRef.bar)])
+        try sync(w, chromeDoes: 1)
+        XCTAssertEqual(w.record?.count(.create, on: .chrome), 1)
+        XCTAssertEqual(w.record?.failures, 1)
+    }
 }

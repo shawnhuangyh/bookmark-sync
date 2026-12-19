@@ -40,7 +40,10 @@ public struct SyncRecord: Codable, Equatable, Identifiable, Sendable {
     /// Each folder's path in each browser (indexed by `Side.rawValue`): a root (`RootRef`), then folder titles.
     public var folders: [String: [[String]]]
 
-    public func count(_ verb: Op.Verb, on side: Side) -> Int { rows.lazy.filter { $0.sides[side.rawValue].verbs.contains(verb) }.count }
+    /// Rows on which `verb` was done. The ones that failed are in `failures`.
+    public func count(_ verb: Op.Verb, on side: Side) -> Int {
+        rows.lazy.filter { let c = $0.sides[side.rawValue]; return c.error == nil && c.verbs.contains(verb) }.count
+    }
     public var failures: Int { rows.lazy.filter { $0.sides.contains { $0.error != nil } }.count }
 
     /// Describes a run from its plan, the trees the plan was made from, and what each browser reported.

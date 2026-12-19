@@ -21,6 +21,8 @@ final class ICloudUploader {
     private var waiting: [String: Change] = [:]
     private var launched: NSRunningApplication?
     private var launching = false
+    /// The user has switched to the Safari this app opened, so it's theirs now.
+    private var used = false
     private var failures = 0
     private var coolingDown = false
     private var deadline: Task<Void, Never>?
@@ -33,6 +35,10 @@ final class ICloudUploader {
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             guard (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == Self.safari else { return }
             MainActor.assumeIsolated { self?.recheck() }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            guard (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == Self.safari else { return }
+            MainActor.assumeIsolated { self?.used = true }
         }
     }
 
@@ -76,6 +82,7 @@ final class ICloudUploader {
         config.hides = true
         config.addsToRecentItems = false
         launching = true
+        used = false
         NSWorkspace.shared.openApplication(at: url, configuration: config) { [weak self] app, _ in
             Task { @MainActor in self?.didLaunch(app) }
         }
@@ -106,7 +113,7 @@ final class ICloudUploader {
         deadline = nil
         guard let app = launched else { return }
         launched = nil
-        if !app.isTerminated, app.isHidden, !app.isActive { app.terminate() }
+        if !used, !app.isTerminated, app.isHidden, !app.isActive { app.terminate() }
     }
 
     /// Waits 10 minutes after a failed attempt, doubling each time up to 6 hours, so an upload that
