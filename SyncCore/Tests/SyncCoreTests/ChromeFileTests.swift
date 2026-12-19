@@ -69,4 +69,8 @@ final class ChromeFileTests: XCTestCase {
 
         """)
     }
+
+    func testBackupEscapesMarkupFollowedByACombiningMark() {
+        XCTAssertEqual(BookmarkHTML.escape("a<\u{338}b \"\u{301} &\u{fe0f}"), "a&lt;\u{338}b &quot;\u{301} &amp;\u{fe0f}")
+    }
 }

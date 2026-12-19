@@ -101,7 +101,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
                 ActionItem("Restore Them in \(side.name)") { [sync] in sync.restoreDeleted() },
                 ActionItem("Delete Them from \(side.other.name)…") { [sync] in
                     if Self.confirm("Delete \(count) bookmarks from \(side.other.name)?", "They disappeared from \(side.name). If you didn't remove them, \(side.name) may have been signed out or reset. \(side.other.name) is backed up first.", "Delete") {
-                        sync.approveDeletions()
+                        sync.approveDeletions(from: side, count: count)
                     }
                 },
             ]

@@ -32,7 +32,14 @@ final class SyncController: ObservableObject {
     private var instance: String?
     private var baseline: Baseline?
     private var running = false, again = false
+    /// A choice the user made while a run was going, for the next one.
+    private var requested: MergeOptions?
+    /// Deletions on each side (indexed by `Side.rawValue`) that the user approved or that were tried
+    /// and failed. Up to this many are made without asking again.
+    private var approved = [0, 0]
     private var scheduled: Task<Void, Never>?
+    private var retry: Task<Void, Never>?
+    private var failures = 0
     private var safariStamp: Date?
     private var poll: Timer?
 
@@ -44,7 +51,7 @@ final class SyncController: ObservableObject {
             try FileManager.default.createDirectory(at: Paths.backups, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: Paths.support.path)
             baseline = (try? Data(contentsOf: Paths.baseline)).flatMap { try? JSONDecoder().decode(Baseline.self, from: $0) }
-            chrome.onInstance = { [weak self] i in MainActor.assumeIsolated { self?.instance = i; self?.syncSoon(after: 0.5) } }
+            chrome.onInstance = { [weak self] i in MainActor.assumeIsolated { self?.instance = i; self?.failures = 0; self?.syncSoon(after: 0.5) } }
             chrome.onChanged = { [weak self] in MainActor.assumeIsolated { self?.syncSoon(after: 0.3) } }
             try chrome.start()
             try installChromeSupport()
@@ -65,36 +72,57 @@ final class SyncController: ObservableObject {
     /// Waits for things to settle, since iCloud and Chrome Sync often deliver changes in bursts.
     func syncSoon(after delay: Double) {
         scheduled?.cancel()
-        scheduled = Task { try? await Task.sleep(for: .seconds(delay)); if !Task.isCancelled { await sync() } }
-    }
-
-    func firstSync(_ mode: FirstSync) { Task { await sync(.init(firstSync: mode), confirmed: true) } }
-    func approveDeletions() { Task { await sync(confirmed: true) } }
-    func restoreDeleted() { Task { await sync(.init(restoreDeletions: true), confirmed: true) } }
-
-    private func sync(_ options: MergeOptions = .init(), confirmed: Bool = false) async {
-        if running { again = true; return }
-        running = true
-        defer { running = false; if again { again = false; syncSoon(after: 0.5) } }
-        do {
-            for attempt in 1...4 {
-                do { try await cycle(options, confirmed: confirmed); return } catch SafariError.changedUnderneath where attempt < 4 { try await Task.sleep(for: .seconds(1)) }
-            }
-        } catch SafariError.noAccess {
-            status = .needsAccess
-        } catch {
-            status = instance == nil ? .waitingForChrome : .problem(error.localizedDescription)
-            if instance != nil { syncSoon(after: 15) }
+        scheduled = Task {
+            try? await Task.sleep(for: .seconds(delay))
+            // In a task of its own: the next call cancels this one, which must not reach a run in progress.
+            if !Task.isCancelled { Task { await sync() } }
         }
     }
 
-    private func cycle(_ options: MergeOptions, confirmed: Bool) async throws {
+    /// Looks again later, without putting off a sync that is due sooner.
+    private func retrySoon(after delay: Double) {
+        retry?.cancel()
+        retry = Task { try? await Task.sleep(for: .seconds(delay)); if !Task.isCancelled { syncSoon(after: 0) } }
+    }
+
+    func firstSync(_ mode: FirstSync) { Task { await sync(.init(firstSync: mode)) } }
+    func restoreDeleted() { Task { await sync(.init(restoreDeletions: true)) } }
+    /// `side` is the browser they disappeared from. If more are gone by now, it asks again.
+    func approveDeletions(from side: Side, count: Int) {
+        approved[side.other.rawValue] = count
+        Task { await sync() }
+    }
+
+    private func sync(_ choice: MergeOptions? = nil) async {
+        if running { again = true; requested = choice ?? requested; return }
+        let options = choice ?? requested ?? .init()
+        requested = nil
+        running = true
+        retry?.cancel()
+        defer { running = false; if again { again = false; syncSoon(after: 0.5) } }
+        do {
+            for attempt in 1...4 {
+                do { try await cycle(options); return } catch SafariError.changedUnderneath where attempt < 4 { try await Task.sleep(for: .seconds(1)) }
+            }
+        } catch SafariError.noAccess {
+            status = .needsAccess
+        } catch is ChromeError where instance == nil {
+            status = .waitingForChrome
+        } catch {
+            status = .problem(error.localizedDescription)
+            retrySoon(after: 15)
+        }
+    }
+
+    private func cycle(_ options: MergeOptions) async throws {
         let safari = self.safari
         let s = try await Self.offMain { try safari.snapshot() }
         guard !paused else { status = .paused; return }
         uploader.check(pending: s.pendingUploads)
         guard let instance else { status = .waitingForChrome; return }
         let c = try await chrome.tree()
+        // Another profile connected meanwhile: that tree isn't the one `instance` has a baseline for.
+        guard self.instance == instance else { again = true; return }
 
         // A different Chrome profile has unrelated IDs, so it needs its own first sync.
         var options = options
@@ -109,15 +137,15 @@ final class SyncController: ObservableObject {
                 return
             }
         }
-        if known != nil { options.firstSync = nil }
+        if known != nil, options.firstSync != nil { options = .init() }
 
         let base = known ?? Baseline(), chosen = options
         let plan = try await Self.offMain { Merger.merge(base: base, safari: s.tree, chrome: c.tree, options: chosen) }
-        if !confirmed, known != nil {
+        if known != nil {
             // Signing out of iCloud or Chrome can look like "everything was deleted". Ask first.
             for side in Side.allCases {
                 let n = plan.deletions(on: side), total = (side == .safari ? s.tree : c.tree).bookmarkCount
-                if n > max(10, total / 5) { status = .needsApproval(from: side.other, count: n); return }
+                if n > max(10, total / 5), n > approved[side.rawValue] { status = .needsApproval(from: side.other, count: n); return }
             }
         }
 
@@ -144,12 +172,19 @@ final class SyncController: ObservableObject {
             try await Self.offMain { try Self.save(next) }
             baseline = next
         }
+        approved = (0...1).map { s in zip(plan.ops[s], results[s]).filter { $0.verb == .delete && $0.kind == .bookmark && !$1.ok }.count }
         lastSync = Date()
-        status = .upToDate
+        let failed = results.joined().filter { !$0.ok && $0.permanent != true }
         if chromeChanged {
-            syncSoon(after: 1) // Chrome changed while this ran, so its ops waited. Look again.
-        } else if results.joined().contains(where: { !$0.ok && $0.permanent != true }) {
-            syncSoon(after: 30)
+            retrySoon(after: 1) // Chrome changed while this ran, so its ops waited. Look again, still "syncing".
+        } else if let f = failed.first {
+            status = .problem("\(failed.count == 1 ? "1 change" : "\(failed.count) changes") couldn't be made, and will be tried again: \(f.error ?? "unknown")")
+            // Doubling up to an hour, so something that never works doesn't run all day.
+            retrySoon(after: min(30 * pow(2, Double(failures)), 3600))
+            failures += 1
+        } else {
+            status = .upToDate
+            failures = 0
         }
     }
 
@@ -199,7 +234,7 @@ final class SyncController: ObservableObject {
 
     // MARK: - Backups
 
-    private nonisolated static let stampFormat = Date.VerbatimFormatStyle(format: "\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)).\(minute: .twoDigits).\(second: .twoDigits)", timeZone: .current, calendar: .current)
+    private nonisolated static let stampFormat = Date.VerbatimFormatStyle(format: "\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)).\(minute: .twoDigits).\(second: .twoDigits)", timeZone: .current, calendar: Calendar(identifier: .gregorian))
 
     private nonisolated static func backUpSafari(_ data: Data) throws { try saveBackup(data, "Safari", "plist") }
     /// A bookmarks HTML file, which Chrome (and Safari) can import to restore it.
@@ -207,11 +242,13 @@ final class SyncController: ObservableObject {
         try saveBackup(Data(BookmarkHTML.render(tree, barTitle: "Bookmarks Bar").utf8), "Chrome", "html")
     }
 
-    /// Keeps the first backup ever made, plus the latest 50 of each kind.
+    /// Keeps the first backup ever made, plus the latest 50 of each kind. Skips one identical to the
+    /// latest, so a sync that keeps failing doesn't push out the older ones.
     private nonisolated static func saveBackup(_ data: Data, _ name: String, _ ext: String) throws {
         let fm = FileManager.default
         let names = try fm.contentsOfDirectory(atPath: Paths.backups.path)
-        let first = !names.contains { $0.hasPrefix("\(name) original.") }
+        let original = names.first { $0.hasPrefix("\(name) original.") }, first = original == nil
+        if let last = names.filter({ $0.hasPrefix(name + " 2") }).max() ?? original, (try? Data(contentsOf: Paths.backups.appending(path: last))) == data { return }
         let url = Paths.backups.appending(path: first ? "\(name) original.\(ext)" : "\(name) \(Date().formatted(stampFormat)).\(ext)")
         try data.write(to: url, options: .atomic)
         try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)

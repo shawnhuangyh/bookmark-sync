@@ -42,6 +42,7 @@ final class FakeChrome {
                 return OpResult(ok: true, id: n, title: op.title, url: u)
             case .update:
                 guard tree.nodes[op.ref] != nil else { return .failed("missing") }
+                if op.url?.hasPrefix("bad:") == true { return .failed("Invalid URL.", permanent: true) }
                 tree.nodes[op.ref]!.title = op.title!; tree.nodes[op.ref]!.url = normalizedURL(op.url)
                 return OpResult(ok: true, title: op.title, url: normalizedURL(op.url))
             case .move:

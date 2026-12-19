@@ -67,9 +67,14 @@ final class ChromeLink: @unchecked Sendable {
             default: if let id = m.id { finish(id, .success(m)) }
             }
         }
-        let orphans = lock.withLock { () -> [Int] in fd = -1; close(c); return Array(waiting.keys) }
+        let orphans = lock.withLock { () -> [Int] in
+            // Queued before the next connection can be accepted, so it never lands after that one's hello.
+            DispatchQueue.main.async { self.onInstance(nil) }
+            fd = -1
+            close(c)
+            return Array(waiting.keys)
+        }
         orphans.forEach { finish($0, .failure(ChromeError("Chrome disconnected."))) }
-        DispatchQueue.main.async { self.onInstance(nil) }
     }
 
     private func finish(_ id: Int, _ r: Result<Incoming, Error>) { lock.withLock { waiting.removeValue(forKey: id) }?.resume(with: r) }
@@ -98,34 +103,40 @@ final class ChromeLink: @unchecked Sendable {
     /// Never throws: anything not confirmed counts as failed, and the next sync retries it. The first
     /// batch carries `stamp`, and the extension refuses it if Chrome's bookmarks changed since: then
     /// nothing is applied and `stale` is true, so a sync never writes over an edit it didn't see.
+    /// After a batch that isn't confirmed, no more are sent: they build on it, they carry no stamp, and
+    /// by then another Chrome profile, with its own IDs, could be on the other end.
     func apply(_ ops: [Op], expecting stamp: String?) async -> (results: [OpResult], stale: Bool) {
         var results: [OpResult] = [], batch: [Op] = [], size = 0, first = true, stale = false
+        var stopped: String?              // Why the rest isn't sent.
+        var skipped: [String: String?] = [:] // An item never sent -> what it would have followed.
         let encoder = JSONEncoder()
         func flush() async {
             guard !batch.isEmpty else { return }
             let sent = batch
             batch = []; size = 0
-            defer { first = false }
-            if !stale {
+            if stopped == nil {
                 do {
                     let reply = try await request("apply", ops: sent, first: first, expect: first ? stamp : nil)
-                    if reply.stale != true {
-                        let r = reply.results ?? []
-                        results += r.count == sent.count ? r : sent.map { _ in .failed("Chrome sent an unexpected reply.") }
+                    first = false
+                    if reply.stale == true {
+                        stale = true
+                        stopped = "Chrome changed during the sync. Trying again."
+                    } else if let r = reply.results, r.count == sent.count {
+                        results += r
                         return
+                    } else {
+                        stopped = "Chrome sent an unexpected reply."
                     }
-                    stale = true
-                } catch {
-                    results += sent.map { _ in .failed(error.localizedDescription) }
-                    return
-                }
+                } catch { stopped = error.localizedDescription }
             }
-            results += sent.map { _ in .failed("Chrome changed during the sync. Trying again.") }
+            let why = stopped ?? ""
+            results += sent.map { _ in .failed(why) }
         }
-        for op in ops {
+        for var op in ops {
+            while let a = op.after, let before = skipped[a] { op.after = before }
             // Chrome drops messages over 1 MB.
             let n = (try? encoder.encode(op).count) ?? 0
-            if n > 800_000 { await flush(); results.append(.failed("too large for Chrome", permanent: true)); continue }
+            if n > 800_000 { await flush(); if op.verb == .create { skipped[op.ref] = .some(op.after) }; results.append(.failed("too large for Chrome", permanent: true)); continue }
             if size + n > 800_000 || batch.count == 200 { await flush() }
             batch.append(op); size += n
         }

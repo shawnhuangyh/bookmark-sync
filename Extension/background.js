@@ -69,10 +69,14 @@ async function roots() {
   return { bar, other, mobile };
 }
 
+// Half an emoji (from a title cut short by a page) isn't valid JSON for the app, which would drop the
+// whole message.
+const titleOf = (n) => n.title.toWellFormed();
+
 function convert(n) {
   if (n.unmodifiable) return [];
-  if (n.url !== undefined) return [{ id: n.id, kind: "bookmark", title: n.title, url: n.url }];
-  return [{ id: n.id, kind: "folder", title: n.title, children: (n.children ?? []).flatMap(convert) }];
+  if (n.url !== undefined) return [{ id: n.id, kind: "bookmark", title: titleOf(n), url: n.url }];
+  return [{ id: n.id, kind: "folder", title: titleOf(n), children: (n.children ?? []).flatMap(convert) }];
 }
 
 async function snapshot() {
@@ -110,12 +114,13 @@ async function apply(ops, first) {
   for (const op of ops) {
     try {
       if (op.verb === "create") {
+        if (op.kind === "bookmark" && !op.url) throw new Error("Invalid URL."); // Chrome would make a folder.
         const node = await chrome.bookmarks.create({ ...(await place(op)), title: op.title ?? "", ...(op.kind === "bookmark" ? { url: op.url } : {}) });
         made.set(op.ref, node.id);
-        results.push({ ok: true, id: node.id, title: node.title, url: node.url });
+        results.push({ ok: true, id: node.id, title: titleOf(node), url: node.url });
       } else if (op.verb === "update") {
         const node = await chrome.bookmarks.update(resolve(op.ref), { title: op.title ?? "", ...(op.kind === "bookmark" ? { url: op.url } : {}) });
-        results.push({ ok: true, title: node.title, url: node.url });
+        results.push({ ok: true, title: titleOf(node), url: node.url });
       } else if (op.verb === "move") {
         await chrome.bookmarks.move(resolve(op.ref), await place(op));
         results.push({ ok: true });

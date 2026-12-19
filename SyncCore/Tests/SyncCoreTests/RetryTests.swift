@@ -1,0 +1,102 @@
+import XCTest
+@testable import SyncCore
+
+/// What the next run does after Chrome refused, dropped out of, or only half finished the last one.
+final class RetryTests: XCTestCase {
+    private func world(_ titles: [String] = ["A", "B", "C"]) throws -> World {
+        let w = World(try Fixture.make(bar: titles.map { Fixture.leaf($0, "https://\($0.lowercased()).example/") }))
+        try w.sync(.init(firstSync: .merge))
+        XCTAssertEqual(w.s, w.c)
+        return w
+    }
+    private func create(_ title: String, in parent: String, after: String? = nil) -> Op {
+        Op(verb: .create, ref: "new:\(title)", kind: .bookmark, parent: parent, after: after, title: title, url: "https://\(title.lowercased()).example/")
+    }
+    private func titles(_ t: FlatTree, _ parent: String) -> [String] { t.children[parent]!.map { t.nodes[$0]!.title } }
+
+    /// One run in which Chrome carries out only the first `n` operations.
+    private func sync(_ w: World, chromeDoes n: Int, _ options: MergeOptions = .init()) throws {
+        w.chrome.failAfter = n
+        try w.sync(options)
+        w.chrome.failAfter = .max
+    }
+
+    func testReorderInSafariSurvivesAFailedChromeRun() throws {
+        let w = try world()
+        try w.safari.edit([Op(verb: .move, ref: w.safariID("C"), kind: .bookmark, parent: RootRef.bar)])
+        try sync(w, chromeDoes: 0)
+        try w.sync()
+        XCTAssertEqual(titles(try w.safari.snapshot().tree, RootRef.bar), ["C", "A", "B"])
+        XCTAssertEqual(w.s, w.c)
+        XCTAssertTrue(try w.sync().isEmpty)
+    }
+
+    func testReorderInChromeMadeDuringAFailedRunWins() throws {
+        let w = try world()
+        try w.safari.edit([create("D", in: RootRef.bar, after: w.safariID("C"))])
+        try sync(w, chromeDoes: 0)
+        let c = w.chromeID("C")
+        w.chrome.detach(c); w.chrome.place(c, RootRef.bar, after: nil)
+        try w.sync()
+        XCTAssertEqual(w.s, w.c)
+        XCTAssertEqual(titles(w.chrome.tree, RootRef.bar).filter { $0 != "D" }, ["C", "A", "B"])
+    }
+
+    func testMakeChromeMatchSafariSurvivesAFailedRun() throws {
+        let w = World(try Fixture.make(bar: [Fixture.leaf("A", "https://a.example/")]))
+        _ = w.chrome.apply([create("X", in: RootRef.bar), create("Y", in: RootRef.other),
+                            Op(verb: .create, ref: "new:F", kind: .folder, parent: RootRef.other, title: "F"), create("Z", in: "new:F")])
+        let want = w.s
+        try sync(w, chromeDoes: 1, .init(firstSync: .keepSafari))
+        _ = w.chrome.apply([create("Later", in: RootRef.bar)])
+        try w.sync()
+        XCTAssertEqual(w.s, w.c)
+        XCTAssertEqual(w.s.filter { !$0.contains("Later") }, want, "what only Chrome had must go, not be copied to Safari")
+        XCTAssertTrue(w.s.contains { $0.contains("Later") }, "something added after the choice is new, not part of it")
+        XCTAssertTrue(try w.sync().isEmpty)
+    }
+
+    func testFirstSyncMergeDoesNotDuplicateAfterAFailedRun() throws {
+        let w = World(try Fixture.make(bar: [Fixture.leaf("Mine", "https://a.example/")]))
+        _ = w.chrome.apply([Op(verb: .create, ref: "new:a", kind: .bookmark, parent: RootRef.other, title: "Theirs", url: "https://a.example/")])
+        let want = w.s
+        try sync(w, chromeDoes: 0, .init(firstSync: .merge))
+        try w.sync()
+        XCTAssertEqual(w.s, want)
+        XCTAssertEqual(w.c, want)
+        XCTAssertTrue(try w.sync().isEmpty)
+    }
+
+    func testRestoreSurvivesAFailedRun() throws {
+        let w = try world(["A", "B", "C", "D"]), want = w.s
+        w.chrome.tree = FlatTree()
+        try sync(w, chromeDoes: 2, .init(restoreDeletions: true))
+        try w.sync() // An ordinary run: the user's choice to restore must still hold.
+        XCTAssertEqual(w.s, want)
+        XCTAssertEqual(w.c, want)
+    }
+
+    func testRefusedEditIsNotRetriedForever() throws {
+        let w = try world()
+        try w.safari.edit([Op(verb: .update, ref: w.safariID("A"), kind: .bookmark, title: "A", url: "bad:thing")])
+        try w.sync()
+        XCTAssertTrue(try w.sync().isEmpty, "Chrome won't ever take this URL")
+        XCTAssertEqual(w.chrome.tree.nodes[w.chromeID("A")]?.url, "https://a.example/")
+        XCTAssertEqual(try w.safari.snapshot().tree.nodes[w.safariID("A")]?.url, "bad:thing")
+        // A later good edit still gets through.
+        try w.safari.edit([Op(verb: .update, ref: w.safariID("A"), kind: .bookmark, title: "A2", url: "https://a2.example/")])
+        try w.sync()
+        XCTAssertEqual(w.s, w.c)
+    }
+
+    func testNothingAppliedMeansNothingWritten() throws {
+        var f = Fixture.list("F", [Fixture.leaf("Hidden", "https://h.example/")])
+        f["Children"] = [["WebBookmarkType": "WebBookmarkTypeProxy", "WebBookmarkUUID": UUID().uuidString, "Title": "Hidden"]]
+        let s = try Fixture.make(bar: [f])
+        let before = try s.snapshot(), id = before.tree.nodes.values.first { $0.title == "F" }!.id
+        let inode = { try FileManager.default.attributesOfItem(atPath: s.url.path)[.systemFileNumber] as? Int }
+        let was = try inode()
+        XCTAssertFalse(try s.edit([Op(verb: .delete, ref: id, kind: .folder)])[0].ok)
+        XCTAssertEqual(try inode(), was, "rewriting the file would look like a change in Safari and start another sync")
+    }
+}

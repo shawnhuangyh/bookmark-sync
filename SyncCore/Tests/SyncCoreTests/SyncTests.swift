@@ -203,7 +203,9 @@ final class SyncTests: XCTestCase {
     }
 
     func testFuzzConvergence() throws {
-        for seed in 0..<(Int(ProcessInfo.processInfo.environment["FUZZ_SEEDS"] ?? "") ?? 150) {
+        // `FUZZ_FROM` starts at a later seed, so a long run can be split over several processes.
+        let env = ProcessInfo.processInfo.environment, from = Int(env["FUZZ_FROM"] ?? "") ?? 0
+        for seed in from..<(from + (Int(env["FUZZ_SEEDS"] ?? "") ?? 150)) {
             var g = RNG(s: UInt64(seed))
             // With URLs Chrome refuses, a folder deleted in Chrome legitimately returns if it still
             // holds a Safari-only bookmark, so those seeds check convergence but not exact mirroring.
@@ -212,21 +214,31 @@ final class SyncTests: XCTestCase {
             defer { try? FileManager.default.removeItem(at: w.safari.url.deletingLastPathComponent()) }
             func safariEdit(_ n: Int) throws { try randomEdits(try w.safari.snapshot().tree, &g, count: n, refusable: odd) { try w.safari.edit($0); return try w.safari.snapshot().tree } }
             func chromeEdit(_ n: Int) { randomEdits(w.chrome.tree, &g, count: n, refusable: false) { _ = w.chrome.apply($0); return w.chrome.tree } }
+            /// A run Chrome drops out of, then the retry. Safari already holds the merged result, so the
+            /// retry may change only Chrome.
+            func syncInterrupted(_ label: String, _ options: MergeOptions = .init()) throws {
+                w.chrome.failAfter = Int.random(in: 0..<6, using: &g); try w.sync(options)
+                w.chrome.failAfter = .max
+                XCTAssertTrue(try w.sync().ops[0].isEmpty, label + ": the retry changed Safari")
+            }
             try safariEdit(12); chromeEdit(12)
-            try w.sync(.init(firstSync: .merge))
+            let mode = FirstSync.allCases[seed / 2 % 3], mine = w.s, theirs = w.c
+            if seed % 4 < 2 { try w.sync(.init(firstSync: mode)) } else { try syncInterrupted("seed \(seed) \(mode)", .init(firstSync: mode)) }
+            if !odd, mode != .merge { XCTAssertEqual(w.s, mode == .keepSafari ? mine : theirs, "seed \(seed) \(mode)") }
             for round in 0..<6 {
                 let label = "seed \(seed) round \(round)"
                 XCTAssertEqual(w.s, w.c, label)
                 XCTAssertTrue(try w.sync().isEmpty, label + " not quiescent")
                 switch round % 3 {
                 case 0: // Safari alone: Chrome must become exactly Safari.
-                    try safariEdit(5); let want = w.s; try w.sync(); if !odd { XCTAssertEqual(w.c, want, label); XCTAssertEqual(w.s, want, label) }
+                    try safariEdit(5); let want = w.s
+                    if round == 0 { try w.sync() } else { try syncInterrupted(label) }
+                    if !odd { XCTAssertEqual(w.c, want, label); XCTAssertEqual(w.s, want, label) }
                 case 1: // Chrome alone: Safari must become exactly Chrome.
                     chromeEdit(5); let want = w.c; try w.sync(); if !odd { XCTAssertEqual(w.s, want, label); XCTAssertEqual(w.c, want, label) }
                 default: // Both at once, with Chrome disconnecting part-way.
                     try safariEdit(4); chromeEdit(4)
-                    w.chrome.failAfter = Int.random(in: 0..<4, using: &g); try w.sync()
-                    w.chrome.failAfter = .max; try w.sync(); try w.sync()
+                    try syncInterrupted(label); try w.sync()
                 }
                 if w.s != w.c { return XCTFail("diverged: \(label)") }
             }

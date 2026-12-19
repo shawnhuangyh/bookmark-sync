@@ -48,6 +48,8 @@ public final class SafariStore: Sendable {
         guard !doc.isMigrating else { throw SafariError.migrating }
         try backup(data)
         let results = ops.map(doc.apply)
+        // Saving the file unchanged would still look like an edit in Safari, and start another sync.
+        guard results.contains(where: \.ok) else { return results }
         let out = try doc.serialized()
         _ = try Document(out).tree() // Never save something we couldn't read back.
         let temp = url.deletingLastPathComponent().appending(path: ".BookmarkSync-\(UUID().uuidString).plist")
@@ -291,7 +293,7 @@ final class SafariLock {
             let code = errno
             if code == EPERM || code == EACCES { throw SafariError.noAccess }
             guard code == EEXIST else { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
-            if Self.isAbandoned(dir) { try? FileManager.default.removeItem(at: dir); continue }
+            if Self.isAbandoned(dir), (try? FileManager.default.removeItem(at: dir)) != nil { continue }
             if Date() > deadline { throw SafariError.busy }
             usleep(100_000)
         }

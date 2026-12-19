@@ -32,6 +32,9 @@ public struct MergePlan: Sendable {
     var pairOf: [[String: String]] = [[:], [:]]
     var targets: [String: Target] = [:]
     var order: [String: [String]] = [:]
+    /// The baseline's order, for folders whose reordering fails.
+    var baseOrder: [String: [String]] = [:]
+    /// Pairs being deleted, with the baseline entry to keep if that fails.
     var dropped: [String: Entry] = [:]
 
     public var isEmpty: Bool { ops[0].isEmpty && ops[1].isEmpty }
@@ -92,6 +95,7 @@ public enum Merger {
         // 2. What should each surviving pair look like on each side?
         var plan = MergePlan()
         plan.pairOf = pairOf
+        plan.baseOrder = base.order
         for pair in keep {
             let n = nodes[pair]!, e = base.entries[pair]
             let t = resolve(n[0]?.title, n[1]?.title, e?.sides[0]?.title, e?.sides[1]?.title, known: e?.sides[0] != nil && e?.sides[1] != nil, pref: pref, same: ==)
@@ -100,7 +104,12 @@ public enum Merger {
                                        want: [SideInfo(id: "", title: t.0 ?? "", url: u.0), SideInfo(id: "", title: t.1 ?? "", url: u.1)],
                                        include: include[pair]!, base: e)
         }
-        for (pair, e) in base.entries where nodes[pair] != nil && !keep.contains(pair) { plan.dropped[pair] = e }
+        for (pair, n) in nodes where !keep.contains(pair) {
+            // Without an entry, this is something the user's first sync replaces. If deleting it fails, it
+            // must look deleted from the other browser next time, not newly added to this one.
+            let left = (n[0] ?? n[1])!
+            plan.dropped[pair] = base.entries[pair] ?? Entry(kind: left.kind, parent: parent[pair]!, sides: n.map { SideInfo(id: $0?.id ?? "", title: left.title, url: left.url) })
+        }
 
         // 3. Sibling order.
         var members: [String: Set<String>] = [:]
@@ -116,13 +125,14 @@ public enum Merger {
         return plan
     }
 
-    /// Build the next baseline from what actually happened. Anything that failed keeps its old
-    /// entry, so the next run sees the same difference and tries again.
+    /// Build the next baseline from what actually happened. Anything that failed is recorded so that the
+    /// next run sees the same difference and tries again.
     public static func nextBaseline(plan: MergePlan, results: [[OpResult]], chromeInstance: String?) -> Baseline {
         var out = Baseline()
         out.chromeInstance = chromeInstance
         out.order = plan.order
-        var failed = Set<String>()
+        var failed: [String: Int] = [:] // The side it failed on.
+        var uncreated = Set<String>()
         var refused: [String: Int] = [:]
         var created: [[String: OpResult]] = [[:], [:]]
         var updated: [[String: OpResult]] = [[:], [:]]
@@ -133,15 +143,32 @@ public enum Merger {
                 if r.ok {
                     if op.verb == .create { created[s][pair] = r }
                     if op.verb == .update { updated[s][pair] = r }
-                } else if op.verb == .create, op.kind == .bookmark, r.permanent == true {
-                    refused[pair] = s
+                } else if op.verb == .create {
+                    if op.kind == .bookmark, r.permanent == true { refused[pair] = s } else { uncreated.insert(pair) }
+                } else if op.verb == .update, r.permanent == true {
+                    // This browser will never take the edit. Each side is recorded as it is, so they stay
+                    // different without a retry on every run.
                 } else {
-                    failed.insert(pair)
+                    failed[pair] = s
+                    // Had the new order been recorded, the browser that still has the old one would look
+                    // like the one that was just reordered, and win.
+                    if op.verb == .move, let t = plan.targets[pair], let n = t.nodes[s], plan.pairOf[s][n.parent] == t.parent { out.order[t.parent] = plan.baseOrder[t.parent] }
                 }
             }
         }
         for (pair, t) in plan.targets {
-            if failed.contains(pair) { if let b = t.base { out.entries[pair] = b }; continue }
+            // Still in one browser only. With no entry it counts as new there and is created next time;
+            // with its old one it could count as deleted from the other.
+            if uncreated.contains(pair) { continue }
+            if let s = failed[pair] {
+                if let b = t.base { out.entries[pair] = b } else if let n = t.nodes[s], let o = t.nodes[1 - s] {
+                    // Matched for the first time in this run. What the failing browser still has becomes the
+                    // common ancestor, so the other one's version counts as the change.
+                    let ids = s == 0 ? [n.id, o.id] : [o.id, n.id]
+                    out.entries[pair] = Entry(kind: t.kind, parent: plan.pairOf[s][n.parent] ?? t.parent, sides: ids.map { SideInfo(id: $0, title: n.title, url: n.url) })
+                }
+                continue
+            }
             let sides: [SideInfo?] = (0...1).map { s in
                 if refused[pair] == s || !t.include[s] { return nil }
                 if let r = created[s][pair], let id = r.id {
@@ -153,7 +180,7 @@ public enum Merger {
             }
             out.entries[pair] = Entry(kind: t.kind, parent: t.parent, sides: sides)
         }
-        for (pair, e) in plan.dropped where failed.contains(pair) { out.entries[pair] = e }
+        for (pair, e) in plan.dropped where failed[pair] != nil { out.entries[pair] = e }
         return out
     }
 
