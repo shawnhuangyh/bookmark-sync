@@ -45,7 +45,7 @@ final class ChromeLink: @unchecked Sendable {
                 guard HostCheck.allows(c) else {
                     // Usually a host still running from an older copy of the app, whose binary has
                     // since been replaced. The extension drops it, and Chrome starts the current one.
-                    NSLog("BookmarkSync: turned away a connection that isn't this app's native host")
+                    NSLog("Bookmark Sync: turned away a connection that isn't this app's native host")
                     _ = Wire.writeFrame(c, Data(#"{"type":"reconnect"}"#.utf8))
                     close(c)
                     continue

@@ -53,11 +53,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             main.addItem(top)
             return menu
         }
-        _ = add("BookmarkSync", [
-            item("About BookmarkSync", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), .separator(),
+        _ = add("Bookmark Sync", [
+            item("About Bookmark Sync", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), .separator(),
             ActionItem("Settings…", key: ",") { [window] in window.show(.settings) }, .separator(),
-            item("Hide BookmarkSync", #selector(NSApplication.hide(_:)), "h"), .separator(),
-            item("Quit BookmarkSync", #selector(NSApplication.terminate(_:)), "q"),
+            item("Hide Bookmark Sync", #selector(NSApplication.hide(_:)), "h"), .separator(),
+            item("Quit Bookmark Sync", #selector(NSApplication.terminate(_:)), "q"),
         ])
         _ = add("Edit", [
             item("Undo", Selector(("undo:")), "z"), item("Redo", Selector(("redo:")), "z", [.command, .shift]), .separator(),

@@ -276,12 +276,12 @@ final class SyncController: ObservableObject {
     private func installChromeSupport() throws {
         let fm = FileManager.default
         guard let host = Bundle.main.url(forAuxiliaryExecutable: "bookmark-sync-host"), let source = Bundle.main.url(forResource: "Extension", withExtension: nil) else {
-            throw ChromeError("Run BookmarkSync from the built app (scripts/build-app.sh).")
+            throw ChromeError("Run Bookmark Sync from the built app (scripts/build-app.sh).")
         }
         try fm.createDirectory(at: Paths.extensionFolder, withIntermediateDirectories: true)
         for f in try fm.contentsOfDirectory(atPath: source.path) { try Data(contentsOf: source.appending(path: f)).write(to: Paths.extensionFolder.appending(path: f), options: .atomic) }
         try fm.createDirectory(at: Paths.hostManifest.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let manifest: [String: Any] = ["name": Paths.hostName, "description": "BookmarkSync", "path": host.path, "type": "stdio", "allowed_origins": ["chrome-extension://\(Paths.extensionID)/"]]
+        let manifest: [String: Any] = ["name": Paths.hostName, "description": "Bookmark Sync", "path": host.path, "type": "stdio", "allowed_origins": ["chrome-extension://\(Paths.extensionID)/"]]
         try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .withoutEscapingSlashes]).write(to: Paths.hostManifest, options: .atomic)
     }
 

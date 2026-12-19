@@ -5,7 +5,7 @@ public enum SafariError: LocalizedError, Equatable {
     case noAccess, unreadable(String), busy, changedUnderneath, migrating
     public var errorDescription: String? {
         switch self {
-        case .noAccess: "BookmarkSync needs Full Disk Access to read Safari's bookmarks."
+        case .noAccess: "Bookmark Sync needs Full Disk Access to read Safari's bookmarks."
         case .unreadable(let why): "Safari's bookmarks file isn't in the expected format (\(why)). Nothing was changed."
         case .busy: "Safari's bookmarks are locked by another process."
         case .changedUnderneath: "Safari's bookmarks changed during the sync."

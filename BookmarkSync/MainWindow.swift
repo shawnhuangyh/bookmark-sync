@@ -49,7 +49,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
         let w = NSWindow(contentViewController: host)
         w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         w.toolbarStyle = .unified
-        w.title = "BookmarkSync"
+        w.title = "Bookmark Sync"
         w.isReleasedWhenClosed = false
         w.delegate = self
         w.setContentSize(NSSize(width: 1000, height: 740))

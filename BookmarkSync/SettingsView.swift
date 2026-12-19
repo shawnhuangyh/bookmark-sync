@@ -26,7 +26,7 @@ struct SettingsView: View {
             Section("General") {
                 Toggle(isOn: $sync.launchAtLogin) {
                     Text("Open at Login")
-                    Text("Bookmarks sync only while BookmarkSync and Chrome are open.")
+                    Text("Bookmarks sync only while Bookmark Sync and Chrome are open.")
                 }
                 if let error = sync.loginItemError {
                     Label("Couldn't change Open at Login: \(error)", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)

@@ -62,7 +62,7 @@ final class HistoryStore: ObservableObject {
             try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             for f in files().dropLast(limit) { try? fm.removeItem(at: Paths.history.appending(path: f)) }
         } catch {
-            NSLog("BookmarkSync: couldn't save history: \(error.localizedDescription)")
+            NSLog("Bookmark Sync: couldn't save history: \(error.localizedDescription)")
         }
     }
 }

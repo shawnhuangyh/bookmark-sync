@@ -1,15 +1,15 @@
-# BookmarkSync
+# Bookmark Sync
 
 A macOS menu bar app that keeps Chrome and Safari bookmarks identical. Adds, edits, moves, reorders and deletions in one browser are repeated in the other. Chrome Sync and iCloud carry them to your other devices.
 
 ```
-Chrome <-> extension <-> bookmark-sync-host <-> BookmarkSync.app <-> Bookmarks.plist <-> Safari
+Chrome <-> extension <-> bookmark-sync-host <-> Bookmark Sync.app <-> Bookmarks.plist <-> Safari
   ^ Chrome Sync                                                                  iCloud ^
 ```
 
 ## Set up
 
-1. Run `scripts/build-app.sh` (it builds with Xcode), move `dist/BookmarkSync.app` to Applications, and open it.
+1. Run `scripts/build-app.sh` (it builds with Xcode), move `dist/Bookmark Sync.app` to Applications, and open it.
 2. The window walks you through the rest. First, allow **Full Disk Access** (Safari's bookmarks are protected) and reopen the app.
 3. In Chrome, open `chrome://extensions`, turn on **Developer mode**, and drag in the folder that **Show Extension Folder** reveals.
 4. Choose how to start: merge, or make one browser match the other. Each choice shows what it would change.

@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-BookmarkSync is a macOS menu bar app plus a Chrome MV3 extension. Together they keep Chrome and Safari bookmarks identical. The app and its native-messaging host are built by `BookmarkSync.xcodeproj`. The sync engine is a local Swift package in `SyncCore/` (Swift tools 6.0, Swift 5 language mode, macOS 14+). There are no third-party dependencies and no linter config.
+Bookmark Sync is a macOS menu bar app plus a Chrome MV3 extension. Together they keep Chrome and Safari bookmarks identical. The app and its native-messaging host are built by `BookmarkSync.xcodeproj`. The sync engine is a local Swift package in `SyncCore/` (Swift tools 6.0, Swift 5 language mode, macOS 14+). There are no third-party dependencies and no linter config.
 
 ## Commands
 
@@ -14,7 +14,7 @@ swift test --package-path SyncCore                                            # 
 swift test --package-path SyncCore --filter SyncTests.testFuzzConvergence     # one test
 FUZZ_SEEDS=1500 swift test --package-path SyncCore --filter testFuzzConvergence   # long fuzz run (default 150 seeds; FUZZ_FROM=n starts at seed n, to split a run over processes)
 swift run --package-path SyncCore bookmark-sync-plan [ChromeProfile]  # read-only preview of a first sync against the real browsers (reads Chrome's file via `ChromeFile`)
-scripts/build-app.sh [xcodebuild args]   # Release, universal -> dist/BookmarkSync.app (e.g. DEVELOPMENT_TEAM=... to re-sign)
+scripts/build-app.sh [xcodebuild args]   # Release, universal -> dist/Bookmark Sync.app (e.g. DEVELOPMENT_TEAM=... to re-sign)
 ```
 
 - `BOOKMARKSYNC_HOME=/some/folder` reroots every path in `Paths` (Safari plist, Chrome folder, app support) to a sandbox. Use it for anything that writes. It also turns off `ICloudUploader`. Under a sandbox only, `BOOKMARKSYNC_FIRST_SYNC=merge|keepSafari|keepChrome` skips the first-sync prompt. Both variables are already in the scheme's Run environment, turned off. `-paused YES` as a launch argument starts paused without saving it: the debug build shares its defaults with an installed copy.
@@ -26,6 +26,7 @@ scripts/build-app.sh [xcodebuild args]   # Release, universal -> dist/BookmarkSy
 ## Xcode project
 
 - **Targets:** `BookmarkSync` (app) and `bookmark-sync-host` (command-line tool). Both link the `SyncCore` library product.
+- **Name:** what people see is "Bookmark Sync", with a space: `PRODUCT_NAME` (so `Bookmark Sync.app` and its executable), the extension's `name` and all UI text. Identifiers have none: the project, target, scheme, module (`PRODUCT_MODULE_NAME`), bundle IDs and the `Application Support/BookmarkSync` folder. Don't rename those: permissions, settings, history and the loaded extension hang on them.
 - **Bundle layout:** `installChromeSupport` finds the host and extension through `Bundle.main`, so the app bundle must contain both. The app target depends on the host and copies it into `Contents/MacOS` (the "Embed Native Messaging Host" Copy Files phase, signed on copy). `Extension/` is a folder reference in Copy Bundle Resources, which keeps it a subfolder of `Resources`.
 - **Synchronized folders:** `BookmarkSync/` and `bookmark-sync-host/` sync with the project, so new Swift files there need no `project.pbxproj` edits.
 - **The `SyncCore` folder reference:** `SyncCore/` is in the project as a local-package *folder reference* (`lastKnownFileType = wrapper`), not as an `XCLocalSwiftPackageReference` dependency. As a dependency, Xcode doesn't load `SyncCoreTests`, and ⌘U finds no tests. Don't "modernize" it.
@@ -42,7 +43,7 @@ scripts/build-app.sh [xcodebuild args]   # Release, universal -> dist/BookmarkSy
 ## Architecture
 
 ```
-Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-sync-host ⇄ (unix socket sync.sock) ⇄ BookmarkSync.app ⇄ Bookmarks.plist ⇄ Safari
+Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-sync-host ⇄ (unix socket sync.sock) ⇄ Bookmark Sync.app ⇄ Bookmarks.plist ⇄ Safari
 ```
 
 **All decisions are made in Swift.** `background.js` is a thin adapter. It handles one request at a time, across reconnections too. It answers `getTree` (a snapshot) and `apply` (runs ops) and sends a debounced `changed` event. `bookmark-sync-host` is a dumb frame pipe. Both legs use Chrome's native-messaging framing (4-byte little-endian length + JSON, `Wire`), so the host forwards frames unchanged. When the host reaches the app it sends `hello?`, so the extension re-announces its `instance` ID. The app accepts one Chrome connection at a time.
@@ -93,7 +94,7 @@ Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-syn
 - **ChromeFile.swift**: reads a profile's bookmarks from disk, for the read-only `bookmark-sync-plan` only. It prefers `AccountBookmarks` (what Chrome Sync covers when signed in without full sync, and what the extension picks via `syncing`) over `Bookmarks`.
 - **BookmarkHTML.swift**: Netscape bookmark file output, the format Chrome exports and both browsers import. Chrome backups use it.
 
-### BookmarkSync app (`BookmarkSync/`)
+### The app (`BookmarkSync/`)
 
 `SyncController` is a `@MainActor` state machine. The app is plain AppKit (`@main enum BookmarkSyncApp` + `AppDelegate`), not a SwiftUI `App`.
 - **Two surfaces, one job each:** the menu bar menu (`StatusMenu`) is for a glance and quick actions. Whatever has to be read or decided (setup, first sync, missing bookmarks, history, settings) is in the main window only. Don't put choices back in the menu: give the state an `action` in `StatusLook`, which adds a menu item that opens the window.

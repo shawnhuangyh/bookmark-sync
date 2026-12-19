@@ -38,7 +38,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private func refresh() {
         let look = StatusLook(sync)
         let image = look.bar.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) } ?? Self.glyph
-        image.accessibilityDescription = "BookmarkSync: \(look.title)"
+        image.accessibilityDescription = "Bookmark Sync: \(look.title)"
         item.button?.image = image
         item.button?.appearsDisabled = sync.status == .waitingForChrome
         // Rebuilding drops the highlight, so only do it when something visible changed.
@@ -64,7 +64,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         }
 
         menu.addItem(.separator())
-        menu.addItem(ActionItem("Open BookmarkSync", key: "o") { [window] in window.show() })
+        menu.addItem(ActionItem("Open Bookmark Sync", key: "o") { [window] in window.show() })
         let now = ActionItem("Sync Now", key: "r") { [sync] in sync.syncSoon(after: 0) }
         now.isEnabled = sync.canSyncNow
         menu.addItem(now)
@@ -81,7 +81,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
         menu.addItem(ActionItem("Settings…", key: ",") { [window] in window.show(.settings) })
-        menu.addItem(ActionItem("Quit BookmarkSync", key: "q") { NSApp.terminate(nil) })
+        menu.addItem(ActionItem("Quit Bookmark Sync", key: "q") { NSApp.terminate(nil) })
     }
 
     /// The app icon's two bookmarks, one behind the other.

@@ -18,7 +18,7 @@ struct StatusLook {
             .init(bar: bar, sign: sign, tint: tint, title: title, detail: detail, action: action)
         }
         if let step = SetupStep(sync) {
-            self = set("exclamationmark.triangle", "link", .blue, "Set up BookmarkSync", "Step \(step.rawValue) of \(SetupStep.allCases.count): \(step.title)", action: "Continue Setup…")
+            self = set("exclamationmark.triangle", "link", .blue, "Set up Bookmark Sync", "Step \(step.rawValue) of \(SetupStep.allCases.count): \(step.title)", action: "Continue Setup…")
             return
         }
         self = switch sync.status {
@@ -33,7 +33,7 @@ struct StatusLook {
         case .waitingForChrome:
             set(nil, "hourglass", .gray, "Waiting for Chrome", "Changes in Safari are kept until Chrome opens.")
         case .needsAccess:
-            set("exclamationmark.triangle", "lock.fill", .orange, "Can't read Safari's bookmarks", "Turn Full Disk Access back on for BookmarkSync, then reopen it.", action: "Restore Access…")
+            set("exclamationmark.triangle", "lock.fill", .orange, "Can't read Safari's bookmarks", "Turn Full Disk Access back on for Bookmark Sync, then reopen it.", action: "Restore Access…")
         case .needsFirstSync:
             set("exclamationmark.triangle", "arrow.left.arrow.right", .blue, "New Chrome profile", "Choose how to start syncing it.", action: "Choose How to Start…")
         case .needsApproval(let side, let missing):

@@ -45,7 +45,7 @@ struct OverviewView: View {
                 case .needsAccess: Button("Open Full Disk Access Settings…") { sync.openAccessSettings() }
                 case .waitingForChrome:
                     Button("Open Chrome") { sync.openChrome() }
-                    Text("Already open? Check that the BookmarkSync extension is turned on.").font(.callout).foregroundStyle(.secondary)
+                    Text("Already open? Check that the Bookmark Sync extension is turned on.").font(.callout).foregroundStyle(.secondary)
                 default: EmptyView()
                 }
             }
@@ -209,7 +209,7 @@ private struct Setup: View {
     @ViewBuilder private func details(_ step: SetupStep) -> some View {
         switch step {
         case .access:
-            Text("In System Settings, turn on BookmarkSync under Full Disk Access. Then reopen the app.").foregroundStyle(.secondary)
+            Text("In System Settings, turn on Bookmark Sync under Full Disk Access. Then reopen the app.").foregroundStyle(.secondary)
             Button("Open Full Disk Access Settings…") { sync.openAccessSettings() }.buttonStyle(.borderedProminent).controlSize(.large)
         case .chrome:
             Text("In Chrome, open chrome://extensions, turn on Developer mode, and drag in the extension folder.").foregroundStyle(.secondary).textSelection(.enabled)

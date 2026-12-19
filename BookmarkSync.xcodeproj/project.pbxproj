@@ -38,7 +38,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		B50000000000000000000004 /* BookmarkSync.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BookmarkSync.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B50000000000000000000004 /* Bookmark Sync.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Bookmark Sync.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		B50000000000000000000005 /* bookmark-sync-host */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = "bookmark-sync-host"; sourceTree = BUILT_PRODUCTS_DIR; };
 		B50000000000000000000006 /* Extension */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Extension; sourceTree = "<group>"; };
 		B5000000000000000000001E /* SyncCore */ = {isa = PBXFileReference; lastKnownFileType = wrapper; path = SyncCore; sourceTree = "<group>"; };
@@ -91,7 +91,7 @@
 		B50000000000000000000003 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				B50000000000000000000004 /* BookmarkSync.app */,
+				B50000000000000000000004 /* Bookmark Sync.app */,
 				B50000000000000000000005 /* bookmark-sync-host */,
 			);
 			name = Products;
@@ -122,7 +122,7 @@
 				B5000000000000000000001F /* SyncCore */,
 			);
 			productName = BookmarkSync;
-			productReference = B50000000000000000000004 /* BookmarkSync.app */;
+			productReference = B50000000000000000000004 /* Bookmark Sync.app */;
 			productType = "com.apple.product-type.application";
 		};
 		B50000000000000000000011 /* bookmark-sync-host */ = {
@@ -297,7 +297,8 @@
 					"@executable_path/../Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = moe.shawn.BookmarkSync;
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_MODULE_NAME = BookmarkSync;
+				PRODUCT_NAME = "Bookmark Sync";
 			};
 			name = Debug;
 		};
@@ -316,7 +317,8 @@
 					"@executable_path/../Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = moe.shawn.BookmarkSync;
-				PRODUCT_NAME = "$(TARGET_NAME)";
+				PRODUCT_MODULE_NAME = BookmarkSync;
+				PRODUCT_NAME = "Bookmark Sync";
 			};
 			name = Release;
 		};
