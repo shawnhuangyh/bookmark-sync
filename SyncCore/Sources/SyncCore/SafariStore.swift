@@ -17,8 +17,8 @@ public enum SafariError: LocalizedError, Equatable {
 /// Reads and edits Safari's Bookmarks.plist the way Safari does: under its lock, and recording each
 /// edit in `Sync.Changes`, the journal SafariBookmarksSyncAgent uploads to iCloud. Edits that skip
 /// the journal never reach other devices and can be reverted by the next download.
-public final class SafariStore {
-    public struct Snapshot {
+public final class SafariStore: Sendable {
+    public struct Snapshot: Sendable {
         public let tree: FlatTree
         public let fingerprint: String
         /// Journaled edits iCloud hasn't taken yet; `nil` when Safari doesn't sync bookmarks with iCloud.
@@ -77,6 +77,7 @@ public final class SafariStore {
         private let menu: NSMutableDictionary?
         private let recordsChanges: Bool
         private var created: [String: String] = [:]
+        private var journal: Journal?
 
         init(_ data: Data) throws {
             guard let r = try? PropertyListSerialization.propertyList(from: data, options: .mutableContainersAndLeaves, format: &format) as? NSMutableDictionary else { throw SafariError.unreadable("not a property list") }
@@ -134,7 +135,13 @@ public final class SafariStore {
             return FlatTree(bar: list(bar).compactMap(convert), other: other)
         }
 
-        func serialized() throws -> Data { try PropertyListSerialization.data(fromPropertyList: root, format: format, options: 0) }
+        func serialized() throws -> Data {
+            if let journal, let sync = root["Sync"] as? NSMutableDictionary {
+                journal.compact()
+                if journal.changes.count > 0 { sync["Changes"] = journal.changes } else { sync.removeObject(forKey: "Changes") }
+            }
+            return try PropertyListSerialization.data(fromPropertyList: root, format: format, options: 0)
+        }
 
         // MARK: Editing
 
@@ -148,16 +155,16 @@ public final class SafariStore {
 
         private func insert(_ n: NSMutableDictionary, into parent: NSMutableDictionary, after: String?) {
             let kids = children(parent)
-            var at: Int
-            if let after, let prev = resolve(after), kids.indexOfObjectIdentical(to: prev) != NSNotFound {
-                at = kids.indexOfObjectIdentical(to: prev) + 1
-            } else {
-                at = after == nil ? 0 : kids.count
+            var at = after == nil ? 0 : kids.count
+            if let after, let prev = resolve(after) {
+                let i = kids.indexOfObjectIdentical(to: prev)
+                if i != NSNotFound { at = i + 1 }
             }
-            if parent === root, let lastSystem = list(root).lastIndex(where: isSystem) {
+            if parent === root {
                 // Keep Safari's own folders together at the top, but never jump over a user item.
-                let firstUser = list(root).firstIndex { !isSystem($0) } ?? kids.count
-                at = at <= firstUser ? max(at, min(lastSystem + 1, firstUser)) : at
+                var firstUser = 0
+                while firstUser < kids.count, let c = kids[firstUser] as? NSMutableDictionary, isSystem(c) { firstUser += 1 }
+                at = max(at, firstUser)
             }
             kids.insert(n, at: at)
             index[uuid(n)] = (n, parent)
@@ -218,15 +225,16 @@ public final class SafariStore {
         /// Matches what Safari's own BookmarkChangeTracker writes, including how it coalesces.
         private func record(_ type: String, _ n: NSMutableDictionary, _ extra: [String: Any] = [:]) {
             guard recordsChanges, let sync = root["Sync"] as? NSMutableDictionary else { return }
-            let changes = (sync["Changes"] as? NSMutableArray) ?? NSMutableArray()
+            let journal = self.journal ?? Journal((sync["Changes"] as? NSMutableArray) ?? NSMutableArray())
+            self.journal = journal
             let id = uuid(n), own = n["Sync"] as? NSDictionary
-            let mine = changes.compactMap { $0 as? NSDictionary }.filter { $0["BookmarkUUID"] as? String == id }
+            let mine = journal.entries(for: id)
             var add = true
             if type == "Modify" {
                 if mine.contains(where: { $0["Type"] as? String == "Add" }) { add = false }
-                for c in mine where c["Type"] as? String == "Modify" && (c["IsMove"] as? Bool ?? false) == (extra["IsMove"] != nil) { changes.removeObjectIdentical(to: c) }
+                for c in mine where c["Type"] as? String == "Modify" && (c["IsMove"] as? Bool ?? false) == (extra["IsMove"] != nil) { journal.drop(c, for: id) }
             } else if type == "Delete" {
-                mine.forEach { changes.removeObjectIdentical(to: $0) }
+                mine.forEach { journal.drop($0, for: id) }
                 add = own?["ServerID"] != nil // iCloud never heard of it, so there is nothing to delete.
             }
             if add {
@@ -234,9 +242,33 @@ public final class SafariStore {
                 c.addEntries(from: extra)
                 if let sid = own?["ServerID"] { c["BookmarkServerID"] = sid }
                 if type == "Delete", let d = own?["Data"] { c["DeletedBookmarkSyncData"] = d }
-                changes.add(c)
+                journal.add(c, for: id)
             }
-            if changes.count > 0 { sync["Changes"] = changes } else { sync.removeObject(forKey: "Changes") }
+        }
+    }
+
+    /// `Sync.Changes`, indexed by bookmark so coalescing an edit doesn't rescan the whole journal.
+    /// Dropped entries leave the array in `compact()`, when the document is saved.
+    private final class Journal {
+        let changes: NSMutableArray
+        private var byID: [String: [NSDictionary]] = [:]
+        private var dropped = Set<ObjectIdentifier>()
+
+        init(_ changes: NSMutableArray) {
+            self.changes = changes
+            for case let c as NSDictionary in changes {
+                if let id = c["BookmarkUUID"] as? String { byID[id, default: []].append(c) }
+            }
+        }
+
+        func entries(for id: String) -> [NSDictionary] { byID[id] ?? [] }
+        func add(_ c: NSDictionary, for id: String) { changes.add(c); byID[id, default: []].append(c) }
+        func drop(_ c: NSDictionary, for id: String) { dropped.insert(ObjectIdentifier(c)); byID[id]?.removeAll { $0 === c } }
+
+        func compact() {
+            guard !dropped.isEmpty else { return }
+            changes.setArray(changes.filter { !dropped.contains(ObjectIdentifier($0 as AnyObject)) })
+            dropped = []
         }
     }
 }

@@ -89,7 +89,8 @@ final class SyncController: ObservableObject {
     }
 
     private func cycle(_ options: MergeOptions, confirmed: Bool) async throws {
-        let s = try safari.snapshot()
+        let safari = self.safari
+        let s = try await Self.offMain { try safari.snapshot() }
         guard !paused else { status = .paused; return }
         uploader.check(pending: s.pendingUploads)
         guard let instance else { status = .waitingForChrome; return }
@@ -100,50 +101,72 @@ final class SyncController: ObservableObject {
         let known = baseline?.chromeInstance == instance ? baseline : nil
         if known == nil, options.firstSync == nil {
             if Paths.sandboxHome != nil, let m = ProcessInfo.processInfo.environment["BOOKMARKSYNC_FIRST_SYNC"].flatMap(FirstSync.init) { options = .init(firstSync: m) } else {
-                status = .needsFirstSync(Dictionary(uniqueKeysWithValues: FirstSync.allCases.map { mode in
-                    (mode, Self.describe(Merger.merge(base: Baseline(), safari: s.tree, chrome: c, options: .init(firstSync: mode))))
-                }))
+                status = .needsFirstSync(try await Self.offMain {
+                    Dictionary(uniqueKeysWithValues: FirstSync.allCases.map { mode in
+                        (mode, Self.describe(Merger.merge(base: Baseline(), safari: s.tree, chrome: c.tree, options: .init(firstSync: mode))))
+                    })
+                })
                 return
             }
         }
         if known != nil { options.firstSync = nil }
 
-        let plan = Merger.merge(base: known ?? Baseline(), safari: s.tree, chrome: c, options: options)
+        let base = known ?? Baseline(), chosen = options
+        let plan = try await Self.offMain { Merger.merge(base: base, safari: s.tree, chrome: c.tree, options: chosen) }
         if !confirmed, known != nil {
             // Signing out of iCloud or Chrome can look like "everything was deleted". Ask first.
             for side in Side.allCases {
-                let n = plan.deletions(on: side), total = (side == .safari ? s.tree : c).bookmarkCount
+                let n = plan.deletions(on: side), total = (side == .safari ? s.tree : c.tree).bookmarkCount
                 if n > max(10, total / 5) { status = .needsApproval(from: side.other, count: n); return }
             }
         }
 
         var results: [[OpResult]] = [[], []]
+        var chromeChanged = false
         if !plan.isEmpty {
             status = .syncing
-            try backUpChrome(c)
-            results[0] = try safari.apply(plan.ops[0], expecting: s.fingerprint, backup: backUpSafari)
+            try await Self.offMain { try Self.backUpChrome(c.tree) }
+            results[0] = try await Self.offMain { try safari.apply(plan.ops[0], expecting: s.fingerprint, backup: Self.backUpSafari) }
             if s.pendingUploads != nil {
                 for (op, r) in zip(plan.ops[0], results[0]) where r.ok { uploader.wrote(r.id ?? op.ref, op.verb, title: op.title ?? s.tree.nodes[op.ref]?.title) }
             }
-            results[1] = await chrome.apply(plan.ops[1])
-            let record = SyncRecord(plan: plan, safari: s.tree, chrome: c, results: results, firstSync: options.firstSync)
-            history.add(record)
-            log(plan, results, record: record.id)
+            (results[1], chromeChanged) = await chrome.apply(plan.ops[1], expecting: c.stamp)
+            // Refused by Chrome with nothing for Safari, the run changed nothing: the retry is the history.
+            if !chromeChanged || !plan.ops[0].isEmpty {
+                let done = results
+                let record = try await Self.offMain { SyncRecord(plan: plan, safari: s.tree, chrome: c.tree, results: done, firstSync: chosen.firstSync) }
+                history.add(record)
+                log(plan, results, record: record.id)
+            }
         }
         let next = Merger.nextBaseline(plan: plan, results: results, chromeInstance: instance)
         if next != baseline {
-            try JSONEncoder().encode(next).write(to: Paths.baseline, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Paths.baseline.path)
+            try await Self.offMain { try Self.save(next) }
             baseline = next
         }
         lastSync = Date()
         status = .upToDate
-        if results.joined().contains(where: { !$0.ok && $0.permanent != true }) { syncSoon(after: 30) }
+        if chromeChanged {
+            syncSoon(after: 1) // Chrome changed while this ran, so its ops waited. Look again.
+        } else if results.joined().contains(where: { !$0.ok && $0.permanent != true }) {
+            syncSoon(after: 30)
+        }
+    }
+
+    /// Parsing, merging and writing a big library takes a while. Off the main thread, the menu stays
+    /// responsive meanwhile; `running` keeps cycles from overlapping.
+    private nonisolated static func offMain<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await Task.detached(priority: .userInitiated) { try work() }.value
+    }
+
+    private nonisolated static func save(_ baseline: Baseline) throws {
+        try JSONEncoder().encode(baseline).write(to: Paths.baseline, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Paths.baseline.path)
     }
 
     // MARK: - Reporting
 
-    static func describe(_ plan: MergePlan) -> String {
+    nonisolated static func describe(_ plan: MergePlan) -> String {
         Side.allCases.map { s in
             let parts = [(plan.count(.create, on: s), "added"), (plan.count(.update, on: s), "edited"), (plan.count(.move, on: s), "moved"), (plan.count(.delete, on: s), "deleted")].filter { $0.0 > 0 }
             return "\(s.name): " + (parts.isEmpty ? "no changes" : parts.map { "\($0.0) \($0.1)" }.joined(separator: ", "))
@@ -176,23 +199,23 @@ final class SyncController: ObservableObject {
 
     // MARK: - Backups
 
-    private static let stampFormat = Date.VerbatimFormatStyle(format: "\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)).\(minute: .twoDigits).\(second: .twoDigits)", timeZone: .current, calendar: .current)
+    private nonisolated static let stampFormat = Date.VerbatimFormatStyle(format: "\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)).\(minute: .twoDigits).\(second: .twoDigits)", timeZone: .current, calendar: .current)
 
-    private func backUpSafari(_ data: Data) throws { try saveBackup(data, "Safari", "plist") }
-    private func backUpChrome(_ tree: FlatTree) throws {
-        func nodes(_ p: String) -> [Node] { (tree.children[p] ?? []).map { id in let n = tree.nodes[id]!; return Node(id: id, kind: n.kind, title: n.title, url: n.url, children: n.kind == .folder ? nodes(id) : nil) } }
-        try saveBackup(JSONEncoder().encode(["bar": nodes(RootRef.bar), "other": nodes(RootRef.other)]), "Chrome", "json")
+    private nonisolated static func backUpSafari(_ data: Data) throws { try saveBackup(data, "Safari", "plist") }
+    /// A bookmarks HTML file, which Chrome (and Safari) can import to restore it.
+    private nonisolated static func backUpChrome(_ tree: FlatTree) throws {
+        try saveBackup(Data(BookmarkHTML.render(tree, barTitle: "Bookmarks Bar").utf8), "Chrome", "html")
     }
 
     /// Keeps the first backup ever made, plus the latest 50 of each kind.
-    private func saveBackup(_ data: Data, _ name: String, _ ext: String) throws {
+    private nonisolated static func saveBackup(_ data: Data, _ name: String, _ ext: String) throws {
         let fm = FileManager.default
-        let original = Paths.backups.appending(path: "\(name) original.\(ext)")
-        let url = fm.fileExists(atPath: original.path) ? Paths.backups.appending(path: "\(name) \(Date().formatted(Self.stampFormat)).\(ext)") : original
+        let names = try fm.contentsOfDirectory(atPath: Paths.backups.path)
+        let first = !names.contains { $0.hasPrefix("\(name) original.") }
+        let url = Paths.backups.appending(path: first ? "\(name) original.\(ext)" : "\(name) \(Date().formatted(stampFormat)).\(ext)")
         try data.write(to: url, options: .atomic)
         try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        let old = try fm.contentsOfDirectory(atPath: Paths.backups.path).filter { $0.hasPrefix(name + " 2") }.sorted().dropLast(50)
-        for f in old { try? fm.removeItem(at: Paths.backups.appending(path: f)) }
+        for f in Set(names + [url.lastPathComponent]).filter({ $0.hasPrefix(name + " 2") }).sorted().dropLast(50) { try? fm.removeItem(at: Paths.backups.appending(path: f)) }
     }
 
     // MARK: - Setup

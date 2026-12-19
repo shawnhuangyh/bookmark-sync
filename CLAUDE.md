@@ -13,7 +13,7 @@ xcodebuild -project BookmarkSync.xcodeproj -scheme BookmarkSync -derivedDataPath
 swift test --package-path SyncCore                                            # same tests without Xcode
 swift test --package-path SyncCore --filter SyncTests.testFuzzConvergence     # one test
 FUZZ_SEEDS=1500 swift test --package-path SyncCore --filter testFuzzConvergence   # long fuzz run (default 150 seeds)
-swift run --package-path SyncCore bookmark-sync-plan [ChromeProfile]  # read-only preview of a first sync against the real browsers
+swift run --package-path SyncCore bookmark-sync-plan [ChromeProfile]  # read-only preview of a first sync against the real browsers (reads Chrome's file via `ChromeFile`)
 scripts/build-app.sh [xcodebuild args]   # Release, universal -> dist/BookmarkSync.app (e.g. DEVELOPMENT_TEAM=... to re-sign)
 ```
 
@@ -46,6 +46,10 @@ Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-syn
 
 **All decisions are made in Swift.** `background.js` is a thin adapter. It answers `getTree` (a snapshot) and `apply` (runs ops) and sends a debounced `changed` event. `bookmark-sync-host` is a dumb frame pipe. Both legs use Chrome's native-messaging framing (4-byte little-endian length + JSON, `Wire`), so the host forwards frames unchanged. When the host reaches the app it sends `hello?`, so the extension re-announces its `instance` ID. The app accepts one Chrome connection at a time.
 
+**Chrome is written only through the extension**, never by editing its `Bookmarks` file. Chrome holds bookmarks in memory and overwrites that file, Chrome Sync ignores edits it didn't make (its `sync_metadata` would re-merge and bring deletions back), and newer Chrome also keeps an encrypted copy. AppleScript can't reorder or move, and it deletes folders with their contents.
+
+**`sync.sock` is guarded** because the app holds Full Disk Access. `HostCheck` accepts only a peer (via `LOCAL_PEERTOKEN`) that meets the designated requirement of the host bundled in the app. Anything else is sent `reconnect` and closed. The usual case is a host still running from an older copy whose binary was replaced on disk: the extension drops that port, and the reconnect alarm (every 30 s) has Chrome start the current host.
+
 **Identifiers that live in two places:** the extension ID is pinned by `key` in `Extension/manifest.json` and repeated as `Paths.extensionID`. The native-messaging host name `moe.shawn.bookmarksync` appears in both `background.js` and `Paths.hostName`. If you change one copy, change the other.
 
 ### SyncCore (`SyncCore/Sources/SyncCore`, the only tested code)
@@ -58,6 +62,7 @@ Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-syn
   3. `resolve` sets title/url per side, and `mergeOrder` sets sibling order.
   4. `generateOps` emits ops per side in a fixed order: bookmark deletes first, then a top-down pass of create/move/update (a longest-increasing-subsequence keeps moves to a minimum), then empty-folder deletes, deepest first.
   `Merger.nextBaseline` builds the next baseline from the actual `OpResult`s. A failed op keeps its old entry, so the next run sees the same difference and retries. A create refused with `permanent: true` (such as an invalid URL) records that side as `nil`.
+- **Speed:** a library can hold thousands of items in one folder, so the matching, ordering and record steps must stay near-linear. `match` buckets look-alikes by key and takes the first one in browser order. `mergeOrder` and `SyncRecord` thread items into place instead of calling `firstIndex`/`insert`. `URLKey` memoises `normalizedURL`, and the Safari journal is indexed by bookmark. When rewriting one of these, compare old and new plans and records on random trees with many look-alikes: the fuzz test alone rarely has two equal candidates in one folder.
 - **History.swift**: `SyncRecord(plan:safari:chrome:results:)` describes one run for the History window. It has one `Row` per pair that got an op, with each side's before/after values, verbs, error, and `movedFrom`. Rows are grouped by folder in merged-tree order, and deleted items go back where they were. `folders` holds each folder's path per side. It reads `MergePlan.pairOf`, which exists only for this.
 - **Op semantics** must match in three implementations: `SafariStore.Document.apply`, `background.js` `apply()`, and `FakeChrome` in `SyncCore/Tests/SyncCoreTests/Support.swift`. The rules:
   - `ref` is a browser ID, a root, or `new:<pair>` for an item created earlier in the same run.
@@ -66,6 +71,12 @@ Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-syn
   - A delete only removes empty folders; never use `removeTree`.
 
   `ChromeLink.apply` splits ops into batches (≤200 ops, ≤800 KB) because Chrome drops messages over 1 MB. `first: true` resets the extension's `new:` ref map.
+
+  **Chrome's stamp** stands in for Safari's fingerprint. Every bookmark event in the extension bumps a counter, and the stamp is `<worker epoch>:<count>`.
+  - `getTree` returns the stamp taken *before* it reads the tree.
+  - The first `apply` batch sends that stamp back as `expect`. If Chrome changed in between, the extension replies `stale` and applies nothing, and the app sends no further batches.
+  - The cycle then records those ops as failed (Safari's half stays applied) and syncs again after 1 s.
+  - An extension too old to send a stamp just isn't checked.
 - **SafariStore.swift**: Safari has no API, so this edits `Bookmarks.plist` directly:
   - It takes Safari's cooperative lock (a `Library/Safari/lock` directory) and checks a SHA-256 fingerprint from the snapshot. A mismatch throws `changedUnderneath`, and `SyncController` retries up to 4 times.
   - It refuses to write while CloudKit migration is incomplete (`CloudKitMigrationState != 3`).
@@ -73,6 +84,8 @@ Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-syn
   - Every edit is journaled in `Sync.Changes`, copying how Safari's `BookmarkChangeTracker` coalesces entries (Add/Modify/Delete, `IsMove`, Delete dropped when there is no `ServerID`). Without the journal, edits never reach iCloud and can be reverted.
   - Reading List, `ShouldOmitFromUI` items and proxies are hidden from the tree and kept at the top of the root.
   - The format is undocumented (checked against Safari 27.2). When something unexpected turns up, throw `SafariError.unreadable` rather than guess.
+- **ChromeFile.swift**: reads a profile's bookmarks from disk, for the read-only `bookmark-sync-plan` only. It prefers `AccountBookmarks` (what Chrome Sync covers when signed in without full sync, and what the extension picks via `syncing`) over `Bookmarks`.
+- **BookmarkHTML.swift**: Netscape bookmark file output, the format Chrome exports and both browsers import. Chrome backups use it.
 
 ### BookmarkSync app (`BookmarkSync/`)
 
@@ -83,12 +96,14 @@ Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-syn
   - `HistoryWindow` is AppKit hosting SwiftUI (`NavigationSplitView`, toolbar bridged with `sceneBridgingOptions`). While it is open the app switches to `.regular` activation, so it appears in the Dock and ⌘-Tab, and `AppDelegate`'s main menu gives it ⌘W and the editing shortcuts. It goes back to `.accessory` on close.
 - **Triggers:** an mtime poll of the Safari plist every 2 s, plus the extension's `changed`/`hello` messages. All of them go through the debounced `syncSoon`. Runs are serialized with the `running`/`again` flags.
 - **A cycle:**
-  1. Snapshot Safari and fetch Chrome's tree.
+  1. Snapshot Safari and fetch Chrome's tree (with its stamp).
   2. With no valid baseline, show the three first-sync previews and stop.
   3. Mass-deletion guard: if more than `max(10, total/5)` bookmarks would be deleted, ask first. The user can approve or restore.
-  4. Back up Chrome, apply to Safari (backing it up first), then apply to Chrome.
+  4. Back up Chrome, apply to Safari (backing it up first), then apply to Chrome with the stamp.
   5. Save the baseline.
-- **Backups:** they go to `Backups/`. The first-ever backup is kept, plus the 50 latest of each kind.
+
+  Parsing, merging, writing and building the record run in `offMain` (a detached task), so the menu stays responsive with big libraries. Anything called from there must be `nonisolated`, and `SafariStore` is `Sendable` for that reason.
+- **Backups:** they go to `Backups/`. Safari's are copies of `Bookmarks.plist`. Chrome's are bookmark HTML files (`BookmarkHTML`), restored by importing them in Chrome. The first-ever backup of each kind (`<Browser> original.*`, any extension) is kept, plus the 50 latest.
 - **`ICloudUploader`:** Safari's sync agent (`SafariBookmarksSyncAgent`) uploads the journal only when Safari asks it to. It rejects XPC requests from other apps ("Missing entitlement"), so private-API nudging doesn't work. Each cycle passes `Snapshot.pendingUploads` (the journal size; `nil` when iCloud is off) to the uploader:
   - If edits are waiting and Safari is closed, it opens Safari hidden. Once the journal is empty it quits Safari again, unless the user has started using it.
   - Failed attempts back off: 10 minutes, doubling up to 6 hours.
@@ -101,5 +116,7 @@ Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-syn
 - `Fixture.make` writes a realistic binary Safari plist to a temp dir.
 - `World` runs full sync rounds. Each round also builds a `SyncRecord` into `World.record`, and checks that the record covers every changed pair, so the fuzz test exercises it too.
 - `outline()` gives a comparable view of a tree.
+
+`ChromeFileTests` covers the on-disk Chrome reader and the HTML backup format. The extension isn't covered by `swift test`. To check a change to `background.js`, load it in Node with a stubbed `chrome` object (`vm.runInNewContext`) and drive `onMessage`.
 
 `testFuzzConvergence` makes random concurrent edits on both sides, with Chrome disconnecting part-way. After each round it asserts both browsers match and that a second sync is a no-op. Odd seeds include refused URLs. If you change merge or op behaviour, run it with a high `FUZZ_SEEDS`.

@@ -43,7 +43,8 @@ public enum Merger {
     public static func merge(base: Baseline, safari: FlatTree, chrome: FlatTree, options: MergeOptions = .init()) -> MergePlan {
         let trees = [safari, chrome]
         let pref = options.prefer.rawValue
-        var pairOf = match(base: base, trees: trees, firstSync: options.firstSync != nil)
+        let urlKey = URLKey()
+        var pairOf = match(base: base, trees: trees, firstSync: options.firstSync != nil, urlKey: urlKey)
 
         // Whatever is still unmatched exists in one browser only.
         for s in 0...1 { for id in trees[s].nodes.keys where pairOf[s][id] == nil { pairOf[s][id] = UUID().uuidString } }
@@ -94,7 +95,7 @@ public enum Merger {
         for pair in keep {
             let n = nodes[pair]!, e = base.entries[pair]
             let t = resolve(n[0]?.title, n[1]?.title, e?.sides[0]?.title, e?.sides[1]?.title, known: e?.sides[0] != nil && e?.sides[1] != nil, pref: pref, same: ==)
-            let u = resolve(n[0]?.url, n[1]?.url, e?.sides[0]?.url, e?.sides[1]?.url, known: e?.sides[0] != nil && e?.sides[1] != nil, pref: pref) { normalizedURL($0) == normalizedURL($1) }
+            let u = resolve(n[0]?.url, n[1]?.url, e?.sides[0]?.url, e?.sides[1]?.url, known: e?.sides[0] != nil && e?.sides[1] != nil, pref: pref) { urlKey($0) == urlKey($1) }
             plan.targets[pair] = .init(kind: (n[0] ?? n[1])!.kind, parent: parent[pair]!, nodes: n,
                                        want: [SideInfo(id: "", title: t.0 ?? "", url: u.0), SideInfo(id: "", title: t.1 ?? "", url: u.1)],
                                        include: include[pair]!, base: e)
@@ -158,7 +159,15 @@ public enum Merger {
 
     // MARK: - Matching
 
-    private static func match(base: Baseline, trees: [FlatTree], firstSync: Bool) -> [[String: String]] {
+    /// What makes two items "the same" when IDs can't tell. Unused fields stay `nil`.
+    private struct Key: Hashable {
+        var parent: String?
+        var kind: Kind
+        var title: String?
+        var url: String?
+    }
+
+    private static func match(base: Baseline, trees: [FlatTree], firstSync: Bool, urlKey: URLKey) -> [[String: String]] {
         var pairOf: [[String: String]] = [[:], [:]]
         for s in 0...1 {
             for r in RootRef.all { pairOf[s][r] = r }
@@ -166,47 +175,53 @@ public enum Merger {
                 if let i = e.sides[s], let n = trees[s].nodes[i.id], n.kind == e.kind { pairOf[s][i.id] = pair }
             }
             // A browser can re-download everything with new IDs. Recognise those by content so it
-            // isn't mistaken for "all deleted, and all added again".
-            var bound = Set(pairOf[s].values)
+            // isn't mistaken for "all deleted, and all added again". Each item takes the first unbound
+            // pair with the same content in its old folder, in the old order.
+            let bound = Set(pairOf[s].values)
             var missing: [String: [String]] = [:]
             for (pair, e) in base.entries where e.sides[s] != nil && !bound.contains(pair) { missing[e.parent, default: []].append(pair) }
+            var unclaimed: [Key: ArraySlice<String>] = [:]
             for (p, list) in missing {
                 let pos = Dictionary((base.order[p] ?? []).enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
-                missing[p] = list.sorted { (pos[$0] ?? .max, $0) < (pos[$1] ?? .max, $1) }
+                for pair in list.sorted(by: { (pos[$0] ?? .max, $0) < (pos[$1] ?? .max, $1) }) {
+                    let e = base.entries[pair]!, was = e.sides[s]!
+                    unclaimed[Key(parent: p, kind: e.kind, title: was.title, url: was.url), default: []].append(pair)
+                }
             }
-            var queue = RootRef.all
-            while !queue.isEmpty {
-                let p = queue.removeFirst()
+            guard !unclaimed.isEmpty else { continue }
+            var queue = RootRef.all, next = 0
+            while next < queue.count {
+                let p = queue[next]
+                next += 1
                 for id in trees[s].children[p] ?? [] {
                     let n = trees[s].nodes[id]!
-                    if pairOf[s][id] == nil, let pp = pairOf[s][p],
-                       let hit = missing[pp]?.first(where: { !bound.contains($0) && base.entries[$0]!.kind == n.kind && base.entries[$0]!.sides[s]!.title == n.title && base.entries[$0]!.sides[s]!.url == n.url }) {
+                    if pairOf[s][id] == nil, let pp = pairOf[s][p], let hit = unclaimed[Key(parent: pp, kind: n.kind, title: n.title, url: n.url)]?.popFirst() {
                         pairOf[s][id] = hit
-                        bound.insert(hit)
                     }
                     if n.kind == .folder { queue.append(id) }
                 }
             }
         }
 
-        // The same thing added in both browsers, in the same folder.
+        // The same thing added in both browsers, in the same folder. Each Safari item takes the first
+        // unmatched Chrome item that looks the same: first by title and URL, then by URL alone.
         func bind(_ a: String, _ b: String) { let pair = UUID().uuidString; pairOf[0][a] = pair; pairOf[1][b] = pair }
+        func key(_ s: Int, _ id: String, exact: Bool) -> Key {
+            let n = trees[s].nodes[id]!
+            return n.kind == .folder ? Key(kind: .folder, title: n.title) : Key(kind: .bookmark, title: exact ? n.title : nil, url: urlKey(n.url))
+        }
         var chromeID: [String: String] = [:]
         for (id, pair) in pairOf[1] { chromeID[pair] = id }
-        var queue = RootRef.all.map { ($0, $0) }
-        while !queue.isEmpty {
-            let (a, b) = queue.removeFirst()
+        var queue = RootRef.all.map { ($0, $0) }, next = 0
+        while next < queue.count {
+            let (a, b) = queue[next]
+            next += 1
             for exact in [true, false] {
-                var free = (trees[1].children[b] ?? []).filter { pairOf[1][$0] == nil }
+                var free: [Key: ArraySlice<String>] = [:]
+                for y in trees[1].children[b] ?? [] where pairOf[1][y] == nil { free[key(1, y, exact: exact), default: []].append(y) }
+                if free.isEmpty { break }
                 for x in trees[0].children[a] ?? [] where pairOf[0][x] == nil {
-                    let n = trees[0].nodes[x]!
-                    guard let i = free.firstIndex(where: { y in
-                        let m = trees[1].nodes[y]!
-                        guard m.kind == n.kind else { return false }
-                        if n.kind == .folder { return m.title == n.title }
-                        return normalizedURL(m.url) == normalizedURL(n.url) && (!exact || m.title == n.title)
-                    }) else { continue }
-                    let y = free.remove(at: i)
+                    guard let y = free[key(0, x, exact: exact)]?.popFirst() else { continue }
                     bind(x, y)
                     chromeID[pairOf[0][x]!] = y
                 }
@@ -220,12 +235,10 @@ public enum Merger {
         if firstSync {
             let order = trees.map(walk)
             for exact in [true, false] {
-                var byURL: [String: [String]] = [:]
-                for y in order[1] where pairOf[1][y] == nil { if let u = normalizedURL(trees[1].nodes[y]!.url) { byURL[u, default: []].append(y) } }
-                for x in order[0] where pairOf[0][x] == nil {
-                    let n = trees[0].nodes[x]!
-                    guard let u = normalizedURL(n.url), let i = byURL[u]?.firstIndex(where: { !exact || trees[1].nodes[$0]!.title == n.title }) else { continue }
-                    bind(x, byURL[u]!.remove(at: i))
+                var free: [Key: ArraySlice<String>] = [:]
+                for y in order[1] where pairOf[1][y] == nil && trees[1].nodes[y]!.url != nil { free[key(1, y, exact: exact), default: []].append(y) }
+                for x in order[0] where pairOf[0][x] == nil && trees[0].nodes[x]!.url != nil {
+                    if let y = free[key(0, x, exact: exact)]?.popFirst() { bind(x, y) }
                 }
             }
         }
@@ -276,6 +289,8 @@ public enum Merger {
         }
     }
 
+    /// The list that was reordered wins (the preferred side's if both or neither were). Items only
+    /// in the other list go right after the item they follow there.
     private static func mergeOrder(_ lists: [[String]], base: [String], all: Set<String>, pref: Int) -> [String] {
         func reordered(_ l: [String]) -> Bool {
             let inBase = Set(base), inList = Set(l)
@@ -283,15 +298,14 @@ public enum Merger {
         }
         let r = lists.map(reordered)
         let first = r[0] != r[1] ? (r[0] ? 0 : 1) : pref
-        var out = lists[first]
-        var have = Set(out)
-        var prev: String?
+        var have = Set(lists[first])
+        var front: [String] = [], after: [String: [String]] = [:]
+        var anchor: String? // The last item of `lists[first]` seen: a run of new items goes after it.
         for x in lists[1 - first] {
-            if have.insert(x).inserted {
-                if let prev, let i = out.firstIndex(of: prev) { out.insert(x, at: i + 1) } else { out.insert(x, at: 0) }
-            }
-            prev = x
+            if !have.insert(x).inserted { anchor = x } else if let anchor { after[anchor, default: []].append(x) } else { front.append(x) }
         }
+        var out = front
+        for x in lists[first] { out.append(x); out += after[x] ?? [] }
         return out + all.subtracting(have).sorted()
     }
 
@@ -304,9 +318,10 @@ public enum Merger {
         for id in doomed where tree.nodes[id]!.kind == .bookmark { emit(Op(verb: .delete, ref: id, kind: .bookmark), pairOf[id]!) }
 
         // Top-down, so every parent is already in its final place when its children are handled.
-        var queue = RootRef.all.map { ($0, $0) }
-        while !queue.isEmpty {
-            let (parentPair, parentRef) = queue.removeFirst()
+        var queue = RootRef.all.map { ($0, $0) }, next = 0
+        while next < queue.count {
+            let (parentPair, parentRef) = queue[next]
+            next += 1
             let desired = (plan.order[parentPair] ?? []).filter { plan.targets[$0]!.nodes[s] != nil || plan.targets[$0]!.include[s] }
             let position = Dictionary(uniqueKeysWithValues: (tree.children[parentRef] ?? []).enumerated().map { ($1, $0) })
             let staying = desired.compactMap { pair in plan.targets[pair]!.nodes[s].flatMap { n in position[n.id].map { (pair, $0) } } }
@@ -349,5 +364,17 @@ public enum Merger {
         var out = Set<String>(), i = tails.last ?? -1
         while i >= 0 { out.insert(items[i].0); i = back[i] }
         return out
+    }
+}
+
+/// `normalizedURL`, remembered: matching compares the same URLs many times, and parsing them is slow.
+private final class URLKey {
+    private var memo: [String: String] = [:]
+    func callAsFunction(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        if let hit = memo[raw] { return hit }
+        let key = normalizedURL(raw) ?? raw
+        memo[raw] = key
+        return key
     }
 }

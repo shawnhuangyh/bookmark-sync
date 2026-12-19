@@ -138,6 +138,34 @@ final class SyncTests: XCTestCase {
         XCTAssertThrowsError(try s.snapshot())
     }
 
+    func testJournalCoalescesLikeSafari() throws {
+        let s = try Fixture.make(bar: [Fixture.leaf("A", "https://a.example/"), Fixture.leaf("B", "https://b.example/"), Fixture.leaf("C", "https://c.example/")])
+        func id(_ t: String) throws -> String { try s.snapshot().tree.nodes.values.first { $0.title == t }!.id }
+        let a = try id("A"), b = try id("B"), c = try id("C")
+        func summary() -> [String] {
+            s.journal.map { e in "\(e["Type"]!) \(e["BookmarkUUID"] as! String == a ? "A" : e["BookmarkUUID"] as! String == b ? "B" : e["BookmarkUUID"] as! String == c ? "C" : "new")\(e["IsMove"] != nil ? " move" : "")" }
+        }
+        try s.edit([
+            Op(verb: .update, ref: a, kind: .bookmark, title: "A1", url: "https://a.example/"),
+            Op(verb: .update, ref: a, kind: .bookmark, title: "A2", url: "https://a.example/"),
+            Op(verb: .move, ref: b, kind: .bookmark, parent: RootRef.other),
+            Op(verb: .create, ref: "new:n", kind: .bookmark, parent: RootRef.bar, title: "N", url: "https://n.example/"),
+            Op(verb: .update, ref: "new:n", kind: .bookmark, title: "N2", url: "https://n.example/"),
+            Op(verb: .delete, ref: "new:n", kind: .bookmark),
+        ])
+        XCTAssertEqual(summary(), ["Modify A", "Modify B move"], "repeated edits coalesce, and an add deleted before upload leaves nothing")
+        // A later run starts from the journal on disk.
+        try s.edit([
+            Op(verb: .move, ref: b, kind: .bookmark, parent: RootRef.bar),
+            Op(verb: .update, ref: b, kind: .bookmark, title: "B1", url: "https://b.example/"),
+            Op(verb: .delete, ref: a, kind: .bookmark),
+            Op(verb: .update, ref: c, kind: .bookmark, title: "C1", url: "https://c.example/"),
+        ])
+        XCTAssertEqual(summary(), ["Modify B move", "Modify B", "Delete A", "Modify C"])
+        XCTAssertNotNil(s.journal[2]["DeletedBookmarkSyncData"])
+        XCTAssertEqual(try s.snapshot().pendingUploads, 4)
+    }
+
     func testWithoutICloudNothingIsJournaled() throws {
         let s = try Fixture.make(icloud: false)
         XCTAssertNil(try s.snapshot().pendingUploads)

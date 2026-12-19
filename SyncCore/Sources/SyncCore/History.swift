@@ -99,24 +99,37 @@ public struct SyncRecord: Codable, Equatable, Identifiable, Sendable {
             }
         }
 
-        // Tree order: the merged tree, with deleted items put back where they were.
-        var kids = plan.order
+        // Tree order: the merged tree, with each deleted item put back right after the nearest earlier
+        // sibling still in that folder (or first). Each folder's items are a linked list, so putting
+        // thousands back stays cheap.
+        var head: [String: String] = [:], next: [String: String] = [:]
+        for (p, list) in plan.order {
+            head[p] = list.first
+            for (a, b) in zip(list, list.dropFirst()) { next[a] = b }
+        }
         for s in 0...1 {
-            for id in Merger.walk(trees[s]) {
-                guard let pair = plan.pairOf[s][id], plan.targets[pair] == nil, let n = trees[s].nodes[id] else { continue }
-                let parent = parentPair(n, s), siblings = trees[s].children[n.parent] ?? []
-                var list = kids[parent] ?? [], at = 0
-                if let i = siblings.firstIndex(of: id) {
-                    for sib in siblings[..<i].reversed() {
-                        if let j = plan.pairOf[s][sib].flatMap({ list.firstIndex(of: $0) }) { at = j + 1; break }
+            for (folder, siblings) in trees[s].children {
+                let p = plan.pairOf[s][folder] ?? folder
+                var last: String?
+                for id in siblings {
+                    guard let pair = plan.pairOf[s][id] else { continue }
+                    if let t = plan.targets[pair] {
+                        if t.parent == p { last = pair }
+                    } else {
+                        if let last { next[pair] = next[last]; next[last] = pair } else { next[pair] = head[p]; head[p] = pair }
+                        last = pair
                     }
                 }
-                list.insert(pair, at: at)
-                kids[parent] = list
             }
         }
         var rank: [String: Int] = [:]
-        func visit(_ p: String) { for c in kids[p] ?? [] where rank[c] == nil { rank[c] = rank.count; visit(c) } }
+        func visit(_ p: String) {
+            var c = head[p]
+            while let x = c {
+                if rank[x] == nil { rank[x] = rank.count; visit(x) }
+                c = next[x]
+            }
+        }
         for r in RootRef.all { rank[r] = rank.count; visit(r) }
 
         let rows = changes.map { pair, sides in

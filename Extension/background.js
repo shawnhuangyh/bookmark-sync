@@ -4,6 +4,12 @@ let port = null;
 let importing = false;
 let timer = null;
 
+// Every bookmark event bumps this, so the app can tell whether Chrome changed after it read the tree.
+// A restarted worker starts a new epoch, which never matches an older stamp.
+const epoch = crypto.randomUUID();
+let edits = 0;
+const stamp = () => `${epoch}:${edits}`;
+
 async function instanceId() {
   const { instance } = await chrome.storage.local.get("instance");
   if (instance) return instance;
@@ -29,9 +35,20 @@ async function handle(p, m) {
   let reply;
   try {
     if (m.type === "hello?") reply = { type: "hello", instance: await instanceId(), version: chrome.runtime.getManifest().version };
-    else if (m.type === "getTree") reply = { type: "reply", id: m.id, tree: await snapshot() };
-    else if (m.type === "apply") reply = { type: "reply", id: m.id, results: await apply(m.ops, m.first) };
-    else return;
+    else if (m.type === "getTree") {
+      const before = stamp(); // Taken first: a change during the read makes the stamp stale, never fresh.
+      reply = { type: "reply", id: m.id, tree: await snapshot(), stamp: before };
+    } else if (m.type === "apply") {
+      // The app plans from the tree it read. If Chrome changed since, it reads again instead.
+      if (m.expect != null && m.expect !== stamp()) reply = { type: "reply", id: m.id, stale: true };
+      else reply = { type: "reply", id: m.id, results: await apply(m.ops, m.first) };
+    } else if (m.type === "reconnect") {
+      // The app didn't accept this host process (left from an older copy of the app). Drop it; the
+      // reconnect alarm has Chrome start the current one.
+      if (port === p) port = null;
+      p.disconnect();
+      return;
+    } else return;
   } catch (e) {
     reply = { type: "reply", id: m.id, error: String(e?.message ?? e) };
   }
@@ -119,6 +136,7 @@ async function apply(ops, first) {
 // --- Events --------------------------------------------------------------------------------------
 
 function changed() {
+  edits++;
   if (importing) return;
   clearTimeout(timer);
   timer = setTimeout(() => {
@@ -128,7 +146,7 @@ function changed() {
 }
 const b = chrome.bookmarks;
 for (const e of [b.onCreated, b.onChanged, b.onMoved, b.onRemoved, b.onChildrenReordered]) e.addListener(changed);
-b.onImportBegan.addListener(() => { importing = true; });
+b.onImportBegan.addListener(() => { edits++; importing = true; });
 b.onImportEnded.addListener(() => { importing = false; changed(); });
 
 chrome.runtime.onInstalled.addListener(connect);
