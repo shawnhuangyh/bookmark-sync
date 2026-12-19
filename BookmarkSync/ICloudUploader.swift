@@ -172,7 +172,7 @@ final class ICloudUploader {
     }
 }
 
-/// Shows banners even while the menu bar panel is open.
+/// Shows banners even while the app's window is in front.
 private final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
     static let shared = NotificationPresenter()
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {

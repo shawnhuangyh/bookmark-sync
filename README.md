@@ -51,5 +51,5 @@ Open `BookmarkSync.xcodeproj`. It builds the app and the native host. The sync e
 - ⌘R runs the app with the host and extension bundled in. Quit any installed copy first: both would claim the same connection to Chrome.
 - ⌘U, or `swift test --package-path SyncCore`, runs unit and fuzz tests (`FUZZ_SEEDS=1500` for a long run).
 - `swift run --package-path SyncCore bookmark-sync-plan` previews a first sync, read-only.
-- `swift scripts/make-icon.swift` redraws the app icon.
+- The app icon is `BookmarkSync/AppIcon.icon`. Edit it with Icon Composer, which comes with Xcode.
 - `BOOKMARKSYNC_HOME=/some/folder` runs everything against a sandbox instead of your real bookmarks. The scheme has it ready, off by default, under Edit Scheme → Run → Environment Variables.

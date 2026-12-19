@@ -18,6 +18,11 @@ extension View {
         }
     }
 
+    /// Turns a symbol round and round.
+    @ViewBuilder func spins() -> some View {
+        if #available(macOS 15, *) { symbolEffect(.rotate, options: .repeat(.continuous)) } else { symbolEffect(.pulse) }
+    }
+
     /// A bar that content scrolls under, with the system's scroll edge effect where there is one.
     @ViewBuilder func topBar(@ViewBuilder _ bar: () -> some View) -> some View {
         if #available(macOS 26, *) {

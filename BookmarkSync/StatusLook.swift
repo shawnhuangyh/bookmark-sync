@@ -4,15 +4,17 @@ import SyncCore
 /// How the current state reads, in the menu and in the main window alike. The menu shows nothing more;
 /// what to do about a state is in the window (`OverviewView`).
 struct StatusLook {
-    /// The menu bar icon, and the sign between the browsers in the window.
-    var bar: String, sign: String
+    /// The menu bar symbol; `nil` means the app's own (`StatusMenu.glyph`).
+    var bar: String?
+    /// The sign between the browsers in the window.
+    var sign: String
     var tint: Color
     var title: String, detail: String?
     /// The menu item that opens the window, for a state that waits for the user.
     var action: String?
 
     @MainActor init(_ sync: SyncController) {
-        func set(_ bar: String, _ sign: String, _ tint: Color, _ title: String, _ detail: String? = nil, action: String? = nil) -> StatusLook {
+        func set(_ bar: String?, _ sign: String, _ tint: Color, _ title: String, _ detail: String? = nil, action: String? = nil) -> StatusLook {
             .init(bar: bar, sign: sign, tint: tint, title: title, detail: detail, action: action)
         }
         if let step = SetupStep(sync) {
@@ -21,15 +23,15 @@ struct StatusLook {
         }
         self = switch sync.status {
         case .starting:
-            set("bookmark", "ellipsis", .gray, "Starting…")
+            set(nil, "ellipsis", .gray, "Starting…", "Reading bookmarks.")
         case .syncing:
-            set("arrow.triangle.2.circlepath", "arrow.triangle.2.circlepath", .blue, "Syncing…")
+            set("arrow.triangle.2.circlepath", "arrow.triangle.2.circlepath", .blue, "Syncing…", "Copying changes between Safari and Chrome.")
         case .upToDate:
-            set("bookmark", "checkmark", .green, "Safari and Chrome match", Self.upToDateDetail(sync))
+            set(nil, "checkmark", .green, "Safari and Chrome match", Self.upToDateDetail(sync))
         case .paused:
             set("pause.circle", "pause.fill", .orange, "Syncing is paused", "Changes made now will sync when you resume.")
         case .waitingForChrome:
-            set("bookmark.slash", "hourglass", .gray, "Waiting for Chrome", "Changes in Safari are kept until Chrome opens.")
+            set(nil, "hourglass", .gray, "Waiting for Chrome", "Changes in Safari are kept until Chrome opens.")
         case .needsAccess:
             set("exclamationmark.triangle", "lock.fill", .orange, "Can't read Safari's bookmarks", "Turn Full Disk Access back on for BookmarkSync, then reopen it.", action: "Restore Access…")
         case .needsFirstSync:
@@ -50,7 +52,7 @@ struct StatusLook {
         return (checked + refused).joined(separator: " · ")
     }
 
-    private init(bar: String, sign: String, tint: Color, title: String, detail: String?, action: String?) {
+    private init(bar: String?, sign: String, tint: Color, title: String, detail: String?, action: String?) {
         self.bar = bar; self.sign = sign; self.tint = tint
         self.title = title; self.detail = detail; self.action = action
     }

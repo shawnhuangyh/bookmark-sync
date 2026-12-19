@@ -28,7 +28,19 @@ final class MainWindow: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
     }
 
-    func windowWillClose(_ notification: Notification) { NSApp.setActivationPolicy(.accessory) }
+    /// Puts the cursor in the search field. SwiftUI's `isPresented` does so only the first time.
+    func search() {
+        show()
+        func field(in view: NSView?) -> NSSearchField? { view as? NSSearchField ?? view?.subviews.lazy.compactMap { field(in: $0) }.first }
+        // A window that was just made has no field until it is laid out.
+        DispatchQueue.main.async { [window] in _ = field(in: window?.contentView?.superview).map { window?.makeFirstResponder($0) } }
+    }
+
+    /// Lets go of the window: the app runs for weeks, and closed views would still redraw with every sync.
+    func windowWillClose(_ notification: Notification) {
+        window = nil
+        NSApp.setActivationPolicy(.accessory)
+    }
 
     private func make() -> NSWindow {
         let host = NSHostingController(rootView: MainView(sync: sync, history: sync.history, navigator: navigator))
@@ -104,9 +116,14 @@ private struct Sidebar: View {
     var body: some View {
         List(selection: $page) {
             Section {
-                Label("Overview", systemImage: "rectangle.grid.1x2")
-                    .badge(look.action == nil ? nil : Text("!").bold())
-                    .tag(Page.overview)
+                HStack {
+                    Label("Overview", systemImage: "rectangle.grid.1x2")
+                    if look.action != nil {
+                        Spacer()
+                        Image(systemName: "exclamationmark.circle.fill").symbolRenderingMode(.palette).foregroundStyle(.white, .orange).accessibilityLabel("Needs attention")
+                    }
+                }
+                .tag(Page.overview)
                 Label("Settings", systemImage: "gearshape").tag(Page.settings)
             }
             Section("History") {

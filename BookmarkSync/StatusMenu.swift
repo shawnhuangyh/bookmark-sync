@@ -37,7 +37,10 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
     private func refresh() {
         let look = StatusLook(sync)
-        item.button?.image = NSImage(systemSymbolName: look.bar, accessibilityDescription: "BookmarkSync: \(look.title)")
+        let image = look.bar.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) } ?? Self.glyph
+        image.accessibilityDescription = "BookmarkSync: \(look.title)"
+        item.button?.image = image
+        item.button?.appearsDisabled = sync.status == .waitingForChrome
         // Rebuilding drops the highlight, so only do it when something visible changed.
         if isOpen, signature(look) != shown { build() }
     }
@@ -80,6 +83,32 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         menu.addItem(ActionItem("Settings…", key: ",") { [window] in window.show(.settings) })
         menu.addItem(ActionItem("Quit BookmarkSync", key: "q") { NSApp.terminate(nil) })
     }
+
+    /// The app icon's two bookmarks, one behind the other.
+    private static let glyph: NSImage = {
+        func ribbon(_ x: CGFloat, _ y: CGFloat, grown g: CGFloat = 0) -> NSBezierPath {
+            let r = NSRect(x: x, y: y, width: 8, height: 12.5).insetBy(dx: -g, dy: -g), path = NSBezierPath()
+            path.move(to: NSPoint(x: r.minX, y: r.minY))
+            path.line(to: NSPoint(x: r.minX, y: r.maxY - 2))
+            path.appendArc(from: NSPoint(x: r.minX, y: r.maxY), to: NSPoint(x: r.minX + 2, y: r.maxY), radius: 2)
+            path.line(to: NSPoint(x: r.maxX - 2, y: r.maxY))
+            path.appendArc(from: NSPoint(x: r.maxX, y: r.maxY), to: NSPoint(x: r.maxX, y: r.maxY - 2), radius: 2)
+            path.line(to: NSPoint(x: r.maxX, y: r.minY))
+            path.line(to: NSPoint(x: r.midX, y: r.minY + 3.2))
+            path.close()
+            return path
+        }
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
+            ribbon(3, 4).fill()
+            NSGraphicsContext.current?.compositingOperation = .clear
+            ribbon(7, 1.5, grown: 1.2).fill()
+            NSGraphicsContext.current?.compositingOperation = .sourceOver
+            ribbon(7, 1.5).fill()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }()
 
     /// A long bookmark title would stretch the whole menu.
     private static func short(_ text: String) -> String { text.count > 44 ? text.prefix(28) + "…" + text.suffix(15) : text }

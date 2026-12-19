@@ -22,7 +22,7 @@ struct OverviewView: View {
                 .multilineTextAlignment(.center)
                 Bridge(sync: sync, look: look)
                 decision
-                if SetupStep(sync) == nil { recent }
+                if sync.isSetUp { RecentChanges(records: history.records, open: open) }
             }
             .frame(maxWidth: 660)
             .padding(.horizontal, 28)
@@ -65,26 +65,6 @@ struct OverviewView: View {
             Panel { Missing(sync: sync, side: side, items: missing) }
         }
     }
-
-    private var recent: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Recent Changes").font(.headline).padding(.leading, 6)
-            Panel {
-                if history.records.isEmpty {
-                    Text("Each sync that changes a bookmark shows up here.").foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(20)
-                } else {
-                    let records = history.records.prefix(5)
-                    VStack(spacing: 0) {
-                        ForEach(records) { record in
-                            RecentRow(record: record) { open(.record(record.id)) }
-                            if record.id != records.last?.id { Divider().padding(.horizontal, 12) }
-                        }
-                    }
-                    .padding(6)
-                }
-            }
-        }
-    }
 }
 
 /// A pane of glass for a group of content.
@@ -97,7 +77,7 @@ private struct Panel<Content: View>: View {
 }
 
 /// Each browser's own colours behind its half of the page, for the glass to pick up.
-private struct Ambience: View {
+struct Ambience: View {
     var body: some View {
         GeometryReader { space in
             ForEach(Side.allCases, id: \.self) { side in
@@ -122,12 +102,12 @@ private struct Bridge: View {
     var body: some View {
         GlassGroup(spacing: 18) {
             HStack(spacing: 0) {
-                BrowserCard(side: .safari, count: sync.counts[0], note: safariNote.text, symbol: safariNote.symbol, ok: safariNote.ok)
+                BrowserCard(side: .safari, count: sync.counts[0], note: safariNote.text, symbol: safariNote.symbol, tint: safariNote.tint)
                 Spacer().frame(width: gap(sync.status != .needsAccess))
                 sign.zIndex(1)
                 Spacer().frame(width: gap(sync.chromeConnected))
                 BrowserCard(side: .chrome, count: sync.counts[1], note: sync.chromeConnected ? "Connected" : "Not connected",
-                            symbol: sync.chromeConnected ? "checkmark.circle.fill" : "bolt.horizontal.circle", ok: sync.chromeConnected)
+                            symbol: sync.chromeConnected ? "checkmark.circle.fill" : "bolt.horizontal.circle", tint: sync.chromeConnected ? .green : .orange)
             }
         }
     }
@@ -135,26 +115,31 @@ private struct Bridge: View {
     private func gap(_ linked: Bool) -> CGFloat { linked && !sync.paused ? 4 : 26 }
 
     private var sign: some View {
-        Image(systemName: look.sign)
-            .font(.system(size: 22, weight: .bold))
-            .contentTransition(.symbolEffect(.replace))
-            .symbolEffect(.bounce, value: sync.lastSync)
-            .foregroundStyle(.white)
-            .frame(width: 50, height: 50)
-            .background(look.tint.gradient, in: Circle()) // Not a glass tint: that goes grey in an inactive window.
-            .padding(8)
-            .glass(in: Circle())
-            .accessibilityLabel(look.title)
+        Group {
+            // A view of its own, so the next sign doesn't start out at whatever angle this one had reached.
+            if sync.status == .syncing {
+                Image(systemName: look.sign).spins().transition(.blurReplace)
+            } else {
+                Image(systemName: look.sign).contentTransition(.symbolEffect(.replace)).symbolEffect(.bounce, value: sync.lastSync).transition(.blurReplace)
+            }
+        }
+        .font(.system(size: 22, weight: .bold))
+        .foregroundStyle(.white)
+        .frame(width: 50, height: 50)
+        .background(look.tint.gradient, in: Circle()) // Not a glass tint: that goes grey in an inactive window.
+        .padding(8)
+        .glass(in: Circle())
+        .accessibilityLabel(look.title)
     }
 
-    private var safariNote: (text: String, symbol: String, ok: Bool) {
-        if sync.status == .needsAccess { return ("No access", "lock.circle.fill", false) }
+    private var safariNote: (text: String, symbol: String, tint: Color) {
+        if sync.status == .needsAccess { return ("No access", "lock.circle.fill", .orange) }
         switch sync.iCloud {
-        case .off: return ("On this Mac", "checkmark.circle.fill", true)
-        case .upToDate: return ("iCloud is up to date", "checkmark.icloud.fill", true)
-        case .uploading(let n): return ("Uploading \(Self.changes(n)) to iCloud", "arrow.clockwise.icloud.fill", true)
-        case .waiting(let n, nil): return ("\(Self.changes(n)) waiting for iCloud", "icloud.and.arrow.up", true)
-        case .waiting(let n, let retry?): return ("\(Self.changes(n)) for iCloud, next try at \(retry.formatted(date: .omitted, time: .shortened))", "exclamationmark.icloud.fill", false)
+        case .off: return ("Not in iCloud", "icloud.slash", .secondary)
+        case .upToDate: return ("iCloud is up to date", "checkmark.icloud.fill", .green)
+        case .uploading(let n): return ("Uploading \(Self.changes(n)) to iCloud", "arrow.clockwise.icloud.fill", .blue)
+        case .waiting(let n, nil): return ("\(Self.changes(n)) waiting for iCloud", "icloud.and.arrow.up", .secondary)
+        case .waiting(let n, let retry?): return ("\(Self.changes(n)) for iCloud, next try at \(retry.formatted(date: .omitted, time: .shortened))", "exclamationmark.icloud.fill", .orange)
         }
     }
 
@@ -165,7 +150,7 @@ private struct BrowserCard: View {
     let side: Side
     let count: Int?
     let note: String, symbol: String
-    let ok: Bool
+    let tint: Color
 
     var body: some View {
         VStack(spacing: 8) {
@@ -174,10 +159,12 @@ private struct BrowserCard: View {
                 Text(side.name).font(.headline)
                 Text(count.map { $0 == 1 ? "1 bookmark" : "\($0.formatted()) bookmarks" } ?? "–").monospacedDigit().contentTransition(.numericText())
             }
-            Label { Text(note).foregroundStyle(.secondary) } icon: { Image(systemName: symbol).foregroundStyle(ok ? Color.green : .orange) }
-                .font(.callout)
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
+            // Not a `Label`: symbols of different heights would shift the two cards' text apart.
+            HStack(spacing: 5) {
+                Image(systemName: symbol).foregroundStyle(tint).frame(width: 18, height: 14)
+                Text(note).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.center)
+            }
+            .font(.callout)
         }
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, minHeight: 160)
@@ -345,24 +332,103 @@ private func confirmDeletion(_ title: String, _ detail: String, _ action: String
 
 // MARK: - Recent changes
 
-private struct RecentRow: View {
-    let record: SyncRecord
+/// The bookmarks that changed last. The sidebar lists whole syncs; this looks inside them, except the
+/// first sync and big ones, which would push out everything else.
+private struct RecentChanges: View {
+    let records: [SyncRecord]
+    let open: (Page) -> Void
+
+    private enum Entry: Identifiable {
+        case sync(SyncRecord)
+        case item(SyncRecord, SyncRecord.Row, Side)
+
+        var id: String {
+            switch self {
+            case .sync(let r): r.id.uuidString
+            case .item(let r, let row, _): "\(r.id) \(row.id)"
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Recent Changes").font(.headline).padding(.leading, 6)
+            Panel {
+                let entries = self.entries
+                if entries.isEmpty {
+                    Text("When a sync changes a bookmark, it shows up here.").foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(20)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(entries) { entry in
+                            row(entry)
+                            if entry.id != entries.last?.id { Divider().padding(.leading, 52).padding(.trailing, 12) }
+                        }
+                    }
+                    .padding(6)
+                }
+            }
+        }
+    }
+
+    private var entries: [Entry] {
+        Array(records.prefix(6).flatMap { r -> [Entry] in
+            if r.firstSync != nil || r.rows.count > 5 { return [.sync(r)] }
+            return r.rows.compactMap { row in Side.allCases.first { !row.sides[$0.rawValue].verbs.isEmpty }.map { .item(r, row, $0) } }
+        }.prefix(6))
+    }
+
+    @ViewBuilder private func row(_ entry: Entry) -> some View {
+        switch entry {
+        case .sync(let record):
+            ChangeRow(symbol: "square.stack.3d.up.fill", color: .blue, title: record.headline, date: record.date) {
+                HStack(spacing: 12) {
+                    ForEach(Side.allCases.filter { record.counts(on: $0).values.contains { $0 > 0 } }, id: \.self) { side in
+                        HStack(spacing: 5) {
+                            Image(nsImage: Browser.icon(side)).resizable().frame(width: 14, height: 14).accessibilityLabel(side.name)
+                            ChangeCounts(counts: record.counts(on: side), side: side, inWords: true)
+                        }
+                    }
+                }
+            } open: { open(.record(record.id)) }
+        case .item(let record, let row, let side):
+            let change = row.sides[side.rawValue], tone = Tone(change)
+            // A refused item is only on the other side.
+            let item = change.after ?? change.before ?? row.sides[side.other.rawValue].after
+            let place = item?.url.flatMap { URL(string: $0)?.host() } ?? (row.kind == .folder ? "Folder" : nil)
+            ChangeRow(symbol: tone.symbol, color: tone.color, title: item.map(\.title).flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled", date: record.date) {
+                Text([Tone.sentence(change, side), place].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary)
+            } open: { open(.record(record.id)) }
+        }
+    }
+}
+
+private struct ChangeRow<Detail: View>: View {
+    let symbol: String, color: Color
+    let title: String, date: Date
+    @ViewBuilder let detail: Detail
     let open: () -> Void
     @State private var hovering = false
 
     var body: some View {
         Button(action: open) {
             HStack(spacing: 12) {
-                RecordRow(record: record)
+                Image(systemName: symbol).font(.system(size: 12, weight: .bold)).foregroundStyle(color)
+                    .frame(width: 28, height: 28).background(color.opacity(0.18), in: Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                    detail.font(.callout)
+                }
+                .lineLimit(1)
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
+                Text(RecordRow.when(date)).font(.callout).foregroundStyle(.secondary).monospacedDigit()
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 7)
+            .padding(.vertical, 8)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .background(hovering ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .onHover { hovering = $0 }
+        .help("Show this sync")
     }
 }

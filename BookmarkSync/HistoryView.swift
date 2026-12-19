@@ -10,13 +10,7 @@ struct RecordRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 5) {
-                if record.failures > 0 {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                        .help("\(record.failures) \(record.failures == 1 ? "change" : "changes") couldn't be made")
-                }
-                Text(record.headline).lineLimit(1)
-            }
+            Text(record.headline).lineLimit(1).help(record.headline)
             HStack(spacing: 10) {
                 Text(Self.when(record.date)).foregroundStyle(.secondary)
                 ForEach(Side.allCases, id: \.self) { side in
@@ -28,6 +22,9 @@ struct RecordRow: View {
                         }
                     }
                 }
+                if record.failures > 0 {
+                    Label("\(record.failures.formatted()) failed", systemImage: "exclamationmark.triangle.fill").labelStyle(.titleAndIcon).foregroundStyle(.orange)
+                }
             }
             .font(.system(size: 11))
             .lineLimit(1)
@@ -36,7 +33,7 @@ struct RecordRow: View {
     }
 
     /// "16:12", "Yesterday 09:30", "17 Dec 10:02"
-    private static func when(_ date: Date) -> String {
+    static func when(_ date: Date) -> String {
         let time = date.formatted(date: .omitted, time: .shortened)
         if Calendar.current.isDateInToday(date) { return time }
         if Calendar.current.isDateInYesterday(date) { return "Yesterday \(time)" }
@@ -75,7 +72,13 @@ extension SyncRecord {
 
 extension SyncRecord.Row {
     func matches(_ text: String) -> Bool {
-        sides.contains { c in [c.before, c.after].contains { item in item.map { $0.title.localizedCaseInsensitiveContains(text) || $0.url?.localizedCaseInsensitiveContains(text) == true } ?? false } }
+        // The same item usually shows up on both sides, before and after: look at each version once.
+        var seen: [SyncRecord.Item] = []
+        for case let item? in sides.flatMap({ [$0.before, $0.after] }) where !seen.contains(item) {
+            if item.title.localizedStandardContains(text) || item.url?.localizedStandardContains(text) == true { return true }
+            seen.append(item)
+        }
+        return false
     }
 }
 
@@ -261,23 +264,14 @@ private struct DiffCell: View {
                 Label("Reordered", systemImage: "arrow.up.arrow.down").font(.system(size: 11)).foregroundStyle(Tone.moved.color)
             }
             if let e = change.error {
-                Label("\(Self.failure(change.verbs)): \(e)", systemImage: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(Tone.failed.color)
+                Label("\(Tone.failure(change.verbs)): \(e)", systemImage: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(Tone.failed.color)
             }
         }
     }
 }
 
-extension DiffCell {
-    static func failure(_ verbs: [Op.Verb]) -> String {
-        if verbs.contains(.create) { return "Couldn't add" }
-        if verbs.contains(.delete) { return "Couldn't delete" }
-        if verbs.contains(.update) { return "Couldn't change" }
-        return "Couldn't move"
-    }
-}
-
 /// What happened to one browser's side of a row.
-private enum Tone: Hashable {
+enum Tone: Hashable {
     case added, edited, moved, deleted, failed
     /// Nothing done here: the change came from this browser.
     case same
@@ -325,6 +319,31 @@ private enum Tone: Hashable {
         case .failed: "!"
         case .same, .absent: ""
         }
+    }
+
+    var symbol: String {
+        switch self {
+        case .added: "plus"
+        case .edited: "pencil"
+        case .moved: "arrow.right"
+        case .deleted: "minus"
+        case .failed: "exclamationmark"
+        case .same, .absent: "equal"
+        }
+    }
+
+    static func failure(_ verbs: [Op.Verb]) -> String {
+        if verbs.contains(.create) { return "Couldn't add" }
+        if verbs.contains(.delete) { return "Couldn't delete" }
+        if verbs.contains(.update) { return "Couldn't change" }
+        return "Couldn't move"
+    }
+
+    /// "Added to Safari", "Reordered in Chrome", "Couldn't add to Chrome"
+    static func sentence(_ change: SyncRecord.Change, _ side: Side) -> String {
+        let tone = Tone(change), place = change.verbs.contains(.create) ? "to" : change.verbs.contains(.delete) ? "from" : "in"
+        let done = tone == .failed ? failure(change.verbs) : tone == .moved && change.movedFrom == nil ? "Reordered" : tone.word.capitalized
+        return "\(done) \(place) \(side.name)"
     }
 
     var word: String {

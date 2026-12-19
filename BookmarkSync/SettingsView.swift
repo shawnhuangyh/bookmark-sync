@@ -7,6 +7,21 @@ struct SettingsView: View {
     @State private var clearing = false
 
     var body: some View {
+        GeometryReader { space in
+            // Margins rather than a narrower form, so it still scrolls under the whole width of the toolbar.
+            form.contentMargins(.horizontal, max(0, (space.size.width - 700) / 2), for: .scrollContent)
+        }
+        .background { Ambience().ignoresSafeArea() }
+        .navigationTitle("Settings")
+        .navigationSubtitle("")
+        .confirmationDialog("Clear the sync history?", isPresented: $clearing) {
+            Button("Clear History", role: .destructive) { history.clear() }
+        } message: {
+            Text("Your bookmarks and backups aren't affected.")
+        }
+    }
+
+    private var form: some View {
         Form {
             Section("General") {
                 Toggle(isOn: $sync.launchAtLogin) {
@@ -42,12 +57,6 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .navigationTitle("Settings")
-        .navigationSubtitle("")
-        .confirmationDialog("Clear the sync history?", isPresented: $clearing) {
-            Button("Clear History", role: .destructive) { history.clear() }
-        } message: {
-            Text("Your bookmarks and backups aren't affected.")
-        }
+        .scrollContentBackground(.hidden)
     }
 }

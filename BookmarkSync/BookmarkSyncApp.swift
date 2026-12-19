@@ -62,7 +62,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ = add("Edit", [
             item("Undo", Selector(("undo:")), "z"), item("Redo", Selector(("redo:")), "z", [.command, .shift]), .separator(),
             item("Cut", #selector(NSText.cut(_:)), "x"), item("Copy", #selector(NSText.copy(_:)), "c"), item("Paste", #selector(NSText.paste(_:)), "v"),
-            item("Select All", #selector(NSText.selectAll(_:)), "a"),
+            item("Select All", #selector(NSText.selectAll(_:)), "a"), .separator(),
+            ActionItem("Find in History…", key: "f") { [window] in window.search() },
         ])
         NSApp.windowsMenu = add("Window", [ActionItem("Overview", key: "0") { [window] in window.show(.overview) }, .separator(), item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), item("Close", #selector(NSWindow.performClose(_:)), "w")])
         return main
