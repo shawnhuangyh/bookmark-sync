@@ -153,12 +153,12 @@ final class SyncController: ObservableObject {
         let safari = self.safari
         let s = try await Self.offMain { try safari.snapshot() }
         counts[0] = s.tree.bookmarkCount
+        uploader.check(pending: s.pendingUploads, mayOpen: !paused)
         guard !paused else { status = .paused; return }
         guard let instance else { status = .waitingForChrome; return }
         let c = try await chrome.tree()
         // Another profile connected meanwhile: that tree isn't the one `instance` has a baseline for.
         guard self.instance == instance else { again = true; return }
-        uploader.check(pending: s.pendingUploads, mayOpen: !paused)
         counts[1] = c.tree.bookmarkCount
 
         // A different Chrome profile has unrelated IDs, so it needs its own first sync.
@@ -232,11 +232,13 @@ final class SyncController: ObservableObject {
                 }
             }
         }
-        let next = Merger.nextBaseline(plan: plan, results: results, chromeInstance: instance)
-        if next != baseline {
-            try await Self.offMain { try Self.save(next) }
-            baseline = next
+        let done = results, saved = baseline
+        let next = try await Self.offMain {
+            let next = Merger.nextBaseline(plan: plan, results: done, chromeInstance: instance)
+            if next != saved { try Self.save(next) }
+            return next
         }
+        baseline = next
         approved = (0...1).map { s in zip(plan.ops[s], results[s]).filter { $0.verb == .delete && $0.kind == .bookmark && !$1.ok }.count }
         refused = (0...1).map { s in next.entries.values.lazy.filter { $0.sides[s] == nil }.count }
         lastSync = Date()
