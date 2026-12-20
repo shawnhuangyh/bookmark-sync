@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Bookmark Sync",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Connects Chrome bookmarks to the Bookmark Sync Mac app.",
   "icons": { "16": "icon16.png", "32": "icon32.png", "48": "icon48.png", "128": "icon128.png" },
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAsn6+n6rSlwCySR9KUKGqieymbV7IwW5Rhr2GhOWNrRioQK0t/vnkpf1aERLT+7d6SMShDeFCynijAtBs7K+KAwZBB/G468gHDA30vgYQOZmQqFqiIVOzBLDB7ha9q7UmKPDhoeA64w+F732C6bljQ4g5RXswqkHUM840jw/6KmYZBX62otsLIiwr5Y4kkMCs3wcpsz2OJDfZ0OBhik4X4ZU/2zp/ywDNiCqNiEnAf4CvMKCDDNZSYHLlU7G1xD5uE5YBLG1VvsRSlBjfXI01Cy7GeEBS5V3GeH1MDTZNFGkYPQARESZQjpdx+LeDo0D5InoG0rhOBI0FXC6QsvsoNwIDAQAB",

@@ -70,10 +70,10 @@ final class SyncController: ObservableObject {
             try Self.makeBackupsFolder()
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: Paths.support.path)
             baseline = (try? Data(contentsOf: Paths.baseline)).flatMap { try? JSONDecoder().decode(Baseline.self, from: $0) }
-            chrome.onInstance = { [weak self] i in MainActor.assumeIsolated { self?.instance = i; self?.failures = 0; self?.syncSoon(after: 0.5) } }
+            chrome.onInstance = { [weak self] i in MainActor.assumeIsolated { self?.connected(i) } }
             chrome.onChanged = { [weak self] in MainActor.assumeIsolated { self?.syncSoon(after: 0.3) } }
-            try chrome.start()
             try installChromeSupport()
+            try chrome.start()
         } catch {
             status = .problem(error.localizedDescription)
             return
@@ -81,6 +81,14 @@ final class SyncController: ObservableObject {
         poll = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.checkSafari() } }
         poll?.tolerance = 1
         syncSoon(after: 0)
+    }
+
+    private func connected(_ instance: String?) {
+        self.instance = instance
+        failures = 0
+        // Once only, so an extension that can't do it (older than 1.0.2) still syncs.
+        if instance != nil, (try? FileManager.default.removeItem(at: Paths.extensionChanged)) != nil { chrome.reloadExtension() }
+        syncSoon(after: 0.5)
     }
 
     private func checkSafari() {
@@ -276,10 +284,15 @@ final class SyncController: ObservableObject {
     private func installChromeSupport() throws {
         let fm = FileManager.default
         guard let host = Bundle.main.url(forAuxiliaryExecutable: "bookmark-sync-host"), let source = Bundle.main.url(forResource: "Extension", withExtension: nil) else {
-            throw ChromeError("Run Bookmark Sync from the built app (scripts/build-app.sh).")
+            throw ChromeError("Part of the app is missing. Install Bookmark Sync again.")
         }
         try fm.createDirectory(at: Paths.extensionFolder, withIntermediateDirectories: true)
-        for f in try fm.contentsOfDirectory(atPath: source.path) { try Data(contentsOf: source.appending(path: f)).write(to: Paths.extensionFolder.appending(path: f), options: .atomic) }
+        let files = try fm.contentsOfDirectory(atPath: source.path), installed = fm.fileExists(atPath: Paths.extensionFolder.appending(path: "manifest.json").path)
+        // By content: a beta can change the extension without a new version.
+        if installed, files.contains(where: { !fm.contentsEqual(atPath: source.appending(path: $0).path, andPath: Paths.extensionFolder.appending(path: $0).path) }) {
+            try Data().write(to: Paths.extensionChanged)
+        }
+        for f in files { try Data(contentsOf: source.appending(path: f)).write(to: Paths.extensionFolder.appending(path: f), options: .atomic) }
         try fm.createDirectory(at: Paths.hostManifest.deletingLastPathComponent(), withIntermediateDirectories: true)
         let manifest: [String: Any] = ["name": Paths.hostName, "description": "Bookmark Sync", "path": host.path, "type": "stdio", "allowed_origins": ["chrome-extension://\(Paths.extensionID)/"]]
         try JSONSerialization.data(withJSONObject: manifest, options: [.prettyPrinted, .withoutEscapingSlashes]).write(to: Paths.hostManifest, options: .atomic)

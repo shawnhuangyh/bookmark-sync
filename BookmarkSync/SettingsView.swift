@@ -4,6 +4,7 @@ import SyncCore
 struct SettingsView: View {
     @ObservedObject var sync: SyncController
     @ObservedObject var history: HistoryStore
+    @ObservedObject var updates: Updates
     @State private var clearing = false
 
     var body: some View {
@@ -21,6 +22,12 @@ struct SettingsView: View {
         }
     }
 
+    /// With the build number, which is all that tells one beta from the next.
+    private static let version: String = {
+        func info(_ key: String) -> String { Bundle.main.object(forInfoDictionaryKey: key) as? String ?? "" }
+        return "\(info("CFBundleShortVersionString")) (\(info("CFBundleVersion")))"
+    }()
+
     private var form: some View {
         Form {
             Section("General") {
@@ -32,13 +39,30 @@ struct SettingsView: View {
                     Label("Couldn't change Open at Login: \(error)", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 }
             }
+            Section("Updates") {
+                Toggle(isOn: $updates.automatic) {
+                    Text("Update Automatically")
+                    Text("Updates are downloaded in the background and installed when the app quits.")
+                }
+                Toggle(isOn: $updates.beta) {
+                    Text("Receive Beta Updates")
+                    Text("Betas have the latest changes before they are released. If you turn this off, you keep this version until there is a newer release.")
+                }
+                LabeledContent {
+                    Button(updates.waiting == nil ? "Check Now" : "Update…") { updates.check() }
+                } label: {
+                    Text("Version \(Self.version)")
+                    if let waiting = updates.waiting { Text("Version \(waiting) is ready.") }
+                }
+            }
+            .disabled(!updates.isAvailable)
             Section("Chrome Extension") {
                 LabeledContent("Status") { Text(sync.chromeConnected ? "Connected" : "Not connected") }
                 LabeledContent {
                     Button("Show in Finder") { sync.revealExtension() }
                 } label: {
                     Text("Extension Folder")
-                    Text("To install it, open chrome://extensions in Chrome, turn on Developer mode and drag the folder in.").textSelection(.enabled)
+                    Text("To install it, open chrome://extensions in Chrome, turn on Developer mode and drag the folder in. Leave Developer mode on, or Chrome turns the extension off when it is updated.").textSelection(.enabled)
                 }
             }
             Section("Data") {

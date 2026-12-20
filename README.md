@@ -9,9 +9,9 @@ Chrome <-> extension <-> bookmark-sync-host <-> Bookmark Sync.app <-> Bookmarks.
 
 ## Set up
 
-1. Run `scripts/build-app.sh` (it builds with Xcode), move `dist/Bookmark Sync.app` to Applications, and open it.
+1. Download the app from [Releases](https://github.com/shawnhuangyh/bookmark-sync/releases/latest), move `Bookmark Sync.app` to Applications, and open it.
 2. The window walks you through the rest. First, allow **Full Disk Access** (Safari's bookmarks are protected) and reopen the app.
-3. In Chrome, open `chrome://extensions`, turn on **Developer mode**, and drag in the folder that **Show Extension Folder** reveals.
+3. In Chrome, open `chrome://extensions`, turn on **Developer mode**, and drag in the folder that **Show Extension Folder** reveals. Leave Developer mode on: without it, Chrome turns the extension off when it is updated.
 4. Choose how to start: merge, or make one browser match the other. Each choice shows what it would change.
 
 ## The app
@@ -19,6 +19,7 @@ Chrome <-> extension <-> bookmark-sync-host <-> Bookmark Sync.app <-> Bookmarks.
 - **The window** shows how Safari and Chrome stand, anything that needs a decision, and the latest changes. Open it from the menu bar, or by opening the app again. The app is in the Dock only while the window is open.
 - **History**, in the window's sidebar, lists the latest 100 syncs. Each opens as a diff, Safari on the left and Chrome on the right: what was added, edited, moved or deleted in each browser, and what failed. Search finds syncs by bookmark title or URL. They are kept in `History/` next to the backups.
 - **The menu bar icon** has the state, Sync Now, Pause and the last three changes.
+- **Updates** are downloaded in the background with [Sparkle](https://sparkle-project.org) and installed when the app quits. The menu offers one that is ready. Settings can turn this off, or switch to betas. The Chrome extension comes with the app and reloads itself when an update changes it.
 
 ## What maps to what
 
@@ -53,3 +54,17 @@ Open `BookmarkSync.xcodeproj`. It builds the app and the native host. The sync e
 - `swift run --package-path SyncCore bookmark-sync-plan` previews a first sync, read-only.
 - The app icon is `BookmarkSync/AppIcon.icon`. Edit it with Icon Composer, which comes with Xcode.
 - `BOOKMARKSYNC_HOME=/some/folder` runs everything against a sandbox instead of your real bookmarks. The scheme has it ready, off by default, under Edit Scheme → Run → Environment Variables.
+
+## Release
+
+The app updates itself with [Sparkle](https://sparkle-project.org), from the releases of this repository. Installed copies find an update within a day.
+
+| | Release | Beta |
+| --- | --- | --- |
+| On GitHub | A release per version, tagged `v<version>` | One prerelease, tagged `beta`, whose files are replaced |
+| Who gets it | Everyone | Those who turn on Receive Beta Updates |
+
+- Each has two files: the app in a `.zip`, signed with Developer ID and notarized, and the `appcast.xml` that Sparkle's `generate_appcast` makes for it. The name of the `.zip` has no spaces, because GitHub would replace them and break the link in `appcast.xml`.
+- Sparkle compares build numbers, not versions, so every published build needs a higher one than the last.
+
+The private key that signs updates is in the login keychain ("Private key for signing Sparkle updates"). Keep a backup. `generate_keys` and `generate_appcast` are in `.build/xcode/SourcePackages/artifacts/sparkle/Sparkle/bin`.

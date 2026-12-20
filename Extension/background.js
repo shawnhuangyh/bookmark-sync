@@ -49,6 +49,10 @@ async function handle(p, m) {
       if (port === p) port = null;
       p.disconnect();
       return;
+    } else if (m.type === "reload") {
+      // The app was updated and has put new files in this extension's folder.
+      chrome.runtime.reload();
+      return;
     } else return;
   } catch (e) {
     reply = { type: "reply", id: m.id, error: String(e?.message ?? e) };

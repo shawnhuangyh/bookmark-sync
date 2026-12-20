@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Bookmark Sync is a macOS menu bar app plus a Chrome MV3 extension. Together they keep Chrome and Safari bookmarks identical. The app and its native-messaging host are built by `BookmarkSync.xcodeproj`. The sync engine is a local Swift package in `SyncCore/` (Swift tools 6.0, Swift 5 language mode, macOS 14+). There are no third-party dependencies and no linter config.
+Bookmark Sync is a macOS menu bar app plus a Chrome MV3 extension. Together they keep Chrome and Safari bookmarks identical. The app and its native-messaging host are built by `BookmarkSync.xcodeproj`. The sync engine is a local Swift package in `SyncCore/` (Swift tools 6.0, Swift 5 language mode, macOS 14+). The app's only third-party dependency is Sparkle, for updates; `SyncCore` and the host have none. There is no linter config.
 
 ## Commands
 
@@ -14,12 +14,11 @@ swift test --package-path SyncCore                                            # 
 swift test --package-path SyncCore --filter SyncTests.testFuzzConvergence     # one test
 FUZZ_SEEDS=1500 swift test --package-path SyncCore --filter testFuzzConvergence   # long fuzz run (default 150 seeds; FUZZ_FROM=n starts at seed n, to split a run over processes)
 swift run --package-path SyncCore bookmark-sync-plan [ChromeProfile]  # read-only preview of a first sync against the real browsers (reads Chrome's file via `ChromeFile`)
-scripts/build-app.sh [xcodebuild args]   # Release, universal -> dist/Bookmark Sync.app (e.g. DEVELOPMENT_TEAM=... to re-sign)
 ```
 
 - `BOOKMARKSYNC_HOME=/some/folder` reroots every path in `Paths` (Safari plist, Chrome folder, app support) to a sandbox. Use it for anything that writes. It also turns off `ICloudUploader`. Under a sandbox only, `BOOKMARKSYNC_FIRST_SYNC=merge|keepSafari|keepChrome` skips the first-sync prompt. Both variables are already in the scheme's Run environment, turned off. `-paused YES` as a launch argument starts paused without saving it: the debug build shares its defaults with an installed copy.
 - On every launch the app does two things:
-  - It copies the bundled extension to `~/Library/Application Support/BookmarkSync/Extension`, which is where Chrome loads it from. After editing `Extension/`, rebuild, relaunch the app, and reload the extension in `chrome://extensions`.
+  - It copies the bundled extension to `~/Library/Application Support/BookmarkSync/Extension`, which is where Chrome loads it from. If that changes any file, it leaves the marker `extension-changed` and, once the extension connects, sends it `reload`, which makes Chrome read the files again. So after editing `Extension/`, rebuild and relaunch the app. An extension older than 1.0.2 ignores `reload` and needs it done once in `chrome://extensions`. With Developer mode off, Chrome disables the extension on a reload.
   - It rewrites Chrome's native-host manifest to point at *its own* bundled host.
 - Quit any installed copy before ⌘R. `Wire.listen` unlinks and takes over `sync.sock`, so two running copies fight over the Chrome connection.
 
@@ -31,7 +30,9 @@ scripts/build-app.sh [xcodebuild args]   # Release, universal -> dist/Bookmark S
 - **Synchronized folders:** `BookmarkSync/` and `bookmark-sync-host/` sync with the project, so new Swift files there need no `project.pbxproj` edits.
 - **The `SyncCore` folder reference:** `SyncCore/` is in the project as a local-package *folder reference* (`lastKnownFileType = wrapper`), not as an `XCLocalSwiftPackageReference` dependency. As a dependency, Xcode doesn't load `SyncCoreTests`, and ⌘U finds no tests. Don't "modernize" it.
 - **App icon:** `BookmarkSync/AppIcon.icon`, an Icon Composer document: two SVG layers that the system renders as Liquid Glass, with its own dark background. Xcode also makes the `.icns` for macOS 14 and 15 from it, so there is no asset catalog. Open it in Icon Composer, or render it with `ictool` (inside Icon Composer.app). `StatusMenu.glyph` draws the same two bookmarks for the menu bar. The extension's `icon<size>.png` files are the same icon, rendered with `ictool BookmarkSync/AppIcon.icon --export-image --output-file Extension/icon128.png --platform macOS --rendition Default --width 128 --height 128 --scale 1` (and 16, 32, 48): render them again when it changes. Keep `Extension/` flat, because `installChromeSupport` copies files, not folders.
-- **Info.plist:** it is generated from build settings (`INFOPLIST_KEY_LSUIElement`, …). There is no Info.plist file.
+- **Info.plist:** it is generated from build settings (`INFOPLIST_KEY_LSUIElement`, …) and merged with `BookmarkSync/Info.plist`, which holds only Sparkle's keys: Xcode has no build settings for those. The file is excluded from the target's members, or it would be copied as a resource too.
+- **Sparkle:** a remote package, pinned by the `Package.resolved` inside the project. `SUPublicEDKey` belongs to the private key in the maintainer's login keychain. Installed copies take only updates signed with it and look only at `SUFeedURL` or `BetaFeedURL`, so don't change any of them lightly.
+- **Releases:** README.md says what a release and a beta consist of. Sparkle compares the build number, not the version, so every published build needs a higher one than the last. When trying `generate_appcast`, use a throwaway key in a copy of the app, and give runs side by side their own `CFFIXED_USER_HOME`, because it unpacks into a shared cache.
 - **Bundle IDs:** `moe.shawn.BookmarkSync` (app) and `moe.shawn.BookmarkSync.host` (tool). The tool embeds its generated Info.plist (`CREATE_INFOPLIST_SECTION_IN_BINARY`), so its signature carries that ID. Chrome's native-messaging host name `moe.shawn.bookmarksync` is a separate identifier, not a bundle ID: Chrome allows only lowercase letters, digits, `_` and `.` in it.
 - **Signing:**
   - Automatic, team `JE9SRTHZY7` (set on both targets; the project-level `S2VJDHJ8HG` is unused), Apple Development, hardened runtime.
@@ -105,6 +106,7 @@ Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-syn
   - Overview's Recent Changes shows single bookmarks (`RecentChanges`), the sidebar whole syncs.
 - **Liquid Glass:** go through `Glass.swift` (`glass(in:)`, `glassButton`, `GlassGroup`, `topBar`), which falls back to materials before macOS 26. Inside a glass panel use `.bordered` buttons, not glass on glass. In `Bridge`, a browser that can be reached flows into the status sign (gap below the `GlassGroup` spacing) and one that can't comes apart from it. The sign's colour is a fill, because a glass tint goes grey in an inactive window.
 - **Menu:** rebuilt on open, and live while open, only when visible state changed.
+- **Updates** (`Updates.swift`): Sparkle downloads an update in the background and installs it when the app quits. `waiting` is its version, offered in the menu and Settings. Debug builds never update, as they would replace themselves with the latest release. There are two feeds in `BookmarkSync/Info.plist`, each listing only its newest version: `SUFeedURL` is the `appcast.xml` of the latest GitHub release, and `BetaFeedURL` that of the prerelease `beta`. They are separate because a fix to a release has a higher build number than a beta with newer code.
 - **Deletions:** choices that delete bookmarks confirm in an `NSAlert` whose default button is Cancel (`confirmDeletion`).
 - **History:** every cycle that applies ops saves a `SyncRecord` through `HistoryStore`: one JSON file per run in `History/` (0600), newest 100 kept, loaded in the background at launch. It is the only list of what happened. `SyncRecord.headline` is its one-line form, in the menu, the sidebar and Overview.
 - **Triggers:** an mtime poll of the Safari plist every 2 s, plus the extension's `changed`/`hello` messages. All of them go through the debounced `syncSoon`, whose task only waits: the run gets a task of its own, so a later call can't cancel it. Runs are serialized with the `running`/`again` flags, and a choice made during a run waits in `requested`. `retrySoon` is for retries (failed ops back off from 30 s to 1 h) and never puts off a sync that is due sooner.

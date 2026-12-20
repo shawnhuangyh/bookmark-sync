@@ -11,6 +11,7 @@
 		B50000000000000000000019 /* Extension in Resources */ = {isa = PBXBuildFile; fileRef = B50000000000000000000006 /* Extension */; };
 		B5000000000000000000001A /* SyncCore in Frameworks */ = {isa = PBXBuildFile; productRef = B5000000000000000000001F /* SyncCore */; };
 		B5000000000000000000001B /* SyncCore in Frameworks */ = {isa = PBXBuildFile; productRef = B50000000000000000000020 /* SyncCore */; };
+		B50000000000000000000042 /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = B50000000000000000000041 /* Sparkle */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -44,9 +45,22 @@
 		B5000000000000000000001E /* SyncCore */ = {isa = PBXFileReference; lastKnownFileType = wrapper; path = SyncCore; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		B50000000000000000000043 /* Exceptions for "BookmarkSync" folder in "BookmarkSync" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = B50000000000000000000010 /* BookmarkSync */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		B50000000000000000000007 /* BookmarkSync */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				B50000000000000000000043 /* Exceptions for "BookmarkSync" folder in "BookmarkSync" target */,
+			);
 			path = BookmarkSync;
 			sourceTree = "<group>";
 		};
@@ -63,6 +77,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B5000000000000000000001A /* SyncCore in Frameworks */,
+				B50000000000000000000042 /* Sparkle in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -120,6 +135,7 @@
 			name = BookmarkSync;
 			packageProductDependencies = (
 				B5000000000000000000001F /* SyncCore */,
+				B50000000000000000000041 /* Sparkle */,
 			);
 			productName = BookmarkSync;
 			productReference = B50000000000000000000004 /* Bookmark Sync.app */;
@@ -174,6 +190,9 @@
 			);
 			mainGroup = B50000000000000000000002;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				B50000000000000000000040 /* XCRemoteSwiftPackageReference "Sparkle" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = B50000000000000000000003 /* Products */;
 			projectDirPath = "";
@@ -290,6 +309,7 @@
 				DEVELOPMENT_TEAM = JE9SRTHZY7;
 				ENABLE_APP_SANDBOX = NO;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = BookmarkSync/Info.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_LSUIElement = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -310,6 +330,7 @@
 				DEVELOPMENT_TEAM = JE9SRTHZY7;
 				ENABLE_APP_SANDBOX = NO;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = BookmarkSync/Info.plist;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_LSUIElement = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -378,6 +399,17 @@
 		};
 /* End XCConfigurationList section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		B50000000000000000000040 /* XCRemoteSwiftPackageReference "Sparkle" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sparkle-project/Sparkle";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 2.11.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		B5000000000000000000001F /* SyncCore */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -386,6 +418,11 @@
 		B50000000000000000000020 /* SyncCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = SyncCore;
+		};
+		B50000000000000000000041 /* Sparkle */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B50000000000000000000040 /* XCRemoteSwiftPackageReference "Sparkle" */;
+			productName = Sparkle;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

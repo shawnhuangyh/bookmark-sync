@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>BetaFeedURL</key>
+	<string>https://github.com/shawnhuangyh/bookmark-sync/releases/download/beta/appcast.xml</string>
+	<key>SUAutomaticallyUpdate</key>
+	<true/>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>https://github.com/shawnhuangyh/bookmark-sync/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>RCRCtXoS4CNeXsFFcv64sNGTsmCV3XBw3+7MkLtGCGI=</string>
+</dict>
+</plist>

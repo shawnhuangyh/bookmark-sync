@@ -94,6 +94,9 @@ final class ChromeLink: @unchecked Sendable {
         return reply
     }
 
+    /// Has Chrome read the extension's files again. It disconnects, then connects with the new code.
+    func reloadExtension() { lock.withLock { if fd >= 0 { _ = Wire.writeFrame(fd, Data(#"{"type":"reload"}"#.utf8)) } } }
+
     func tree() async throws -> Snapshot {
         let reply = try await request("getTree")
         guard let t = reply.tree else { throw ChromeError("Chrome sent an unexpected reply.") }

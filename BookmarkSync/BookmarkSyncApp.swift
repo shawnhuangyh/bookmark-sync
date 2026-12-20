@@ -14,12 +14,13 @@ enum BookmarkSyncApp {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var sync = SyncController()
-    private lazy var window = MainWindow(sync: sync)
+    private lazy var updates = Updates()
+    private lazy var window = MainWindow(sync: sync, updates: updates)
     private var menu: StatusMenu?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = mainMenu()
-        menu = StatusMenu(sync: sync, window: window)
+        menu = StatusMenu(sync: sync, updates: updates, window: window)
         // Opened by the user rather than at login: show something. Setup can't wait for either.
         if !Self.openedAtLogin || !sync.isSetUp { window.show() }
     }
@@ -54,7 +55,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return menu
         }
         _ = add("Bookmark Sync", [
-            item("About Bookmark Sync", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), .separator(),
+            item("About Bookmark Sync", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
+            ActionItem("Check for Updates…") { [updates] in updates.check() }, .separator(),
             ActionItem("Settings…", key: ",") { [window] in window.show(.settings) }, .separator(),
             item("Hide Bookmark Sync", #selector(NSApplication.hide(_:)), "h"), .separator(),
             item("Quit Bookmark Sync", #selector(NSApplication.terminate(_:)), "q"),

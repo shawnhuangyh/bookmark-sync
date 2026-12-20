@@ -8,6 +8,7 @@ import SyncCore
 @MainActor
 final class StatusMenu: NSObject, NSMenuDelegate {
     private let sync: SyncController
+    private let updates: Updates
     private let window: MainWindow
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let menu = NSMenu()
@@ -15,15 +16,16 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private var shown: [String] = []
     private var observation: AnyCancellable?
 
-    init(sync: SyncController, window: MainWindow) {
+    init(sync: SyncController, updates: Updates, window: MainWindow) {
         self.sync = sync
+        self.updates = updates
         self.window = window
         super.init()
         menu.delegate = self
         menu.autoenablesItems = false
         item.menu = menu
         // `objectWillChange` fires before the change lands, so look again on the next turn of the run loop.
-        observation = sync.objectWillChange.merge(with: sync.history.objectWillChange).sink { [weak self] _ in
+        observation = sync.objectWillChange.merge(with: sync.history.objectWillChange, updates.objectWillChange).sink { [weak self] _ in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.refresh() } }
         }
         refresh()
@@ -46,7 +48,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     }
 
     private func signature(_ look: StatusLook) -> [String] {
-        [look.title, look.detail ?? "", look.action ?? "", "\(sync.paused) \(sync.canSyncNow)"] + recent.map(\.id.uuidString)
+        [look.title, look.detail ?? "", look.action ?? "", "\(sync.paused) \(sync.canSyncNow)", updates.waiting ?? ""] + recent.map(\.id.uuidString)
     }
 
     private func build() {
@@ -80,6 +82,9 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         }
 
         menu.addItem(.separator())
+        if let version = updates.waiting {
+            menu.addItem(ActionItem("Update to \(version)…") { [updates] in updates.check() })
+        }
         menu.addItem(ActionItem("Settings…", key: ",") { [window] in window.show(.settings) })
         menu.addItem(ActionItem("Quit Bookmark Sync", key: "q") { NSApp.terminate(nil) })
     }

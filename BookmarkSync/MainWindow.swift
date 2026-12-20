@@ -12,10 +12,11 @@ final class Navigator: ObservableObject {
 @MainActor
 final class MainWindow: NSObject, NSWindowDelegate {
     private let sync: SyncController
+    private let updates: Updates
     private let navigator = Navigator()
     private var window: NSWindow?
 
-    init(sync: SyncController) { self.sync = sync }
+    init(sync: SyncController, updates: Updates) { self.sync = sync; self.updates = updates }
 
     /// Opens the window, at `page` if given.
     func show(_ page: Page? = nil) {
@@ -43,7 +44,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
     }
 
     private func make() -> NSWindow {
-        let host = NSHostingController(rootView: MainView(sync: sync, history: sync.history, navigator: navigator))
+        let host = NSHostingController(rootView: MainView(sync: sync, history: sync.history, updates: updates, navigator: navigator))
         host.sceneBridgingOptions = [.toolbars, .title]
         host.sizingOptions = [.minSize]
         let w = NSWindow(contentViewController: host)
@@ -62,6 +63,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
 private struct MainView: View {
     @ObservedObject var sync: SyncController
     @ObservedObject var history: HistoryStore
+    let updates: Updates
     @ObservedObject var navigator: Navigator
     @State private var search = ""
 
@@ -88,7 +90,7 @@ private struct MainView: View {
     @ViewBuilder private var detail: some View {
         switch navigator.page {
         case .settings:
-            SettingsView(sync: sync, history: history)
+            SettingsView(sync: sync, history: history, updates: updates)
         case .record(let id):
             if let record = history.records.first(where: { $0.id == id }) {
                 DiffView(record: record, filter: query)
