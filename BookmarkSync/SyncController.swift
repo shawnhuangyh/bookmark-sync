@@ -148,11 +148,11 @@ final class SyncController: ObservableObject {
         let s = try await Self.offMain { try safari.snapshot() }
         counts[0] = s.tree.bookmarkCount
         guard !paused else { status = .paused; return }
-        uploader.check(pending: s.pendingUploads)
         guard let instance else { status = .waitingForChrome; return }
         let c = try await chrome.tree()
         // Another profile connected meanwhile: that tree isn't the one `instance` has a baseline for.
         guard self.instance == instance else { again = true; return }
+        uploader.check(pending: s.pendingUploads, mayOpen: !paused)
         counts[1] = c.tree.bookmarkCount
 
         // A different Chrome profile has unrelated IDs, so it needs its own first sync.

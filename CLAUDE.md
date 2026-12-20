@@ -125,7 +125,8 @@ Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-syn
 - **`ICloudUploader`:** Safari's sync agent (`SafariBookmarksSyncAgent`) uploads the journal only when Safari asks it to. It rejects XPC requests from other apps ("Missing entitlement"), so private-API nudging doesn't work. Each cycle passes `Snapshot.pendingUploads` (the journal size; `nil` when iCloud is off) to the uploader:
   - It reports a `State` (off, up to date, uploading, waiting), shown on Safari's card.
   - If edits are waiting and Safari is closed, it opens Safari hidden. Once the journal is empty it quits Safari again, unless the user has switched to it since (`used`).
-  - Failed attempts back off: 10 minutes, doubling up to 6 hours.
+  - Failed attempts back off: 10 minutes, doubling up to 6 hours. Safari quitting by itself counts as one.
+  - While syncing is paused it doesn't open Safari, but still sees an upload through.
   - When the journal empties, it posts a notification listing the edits this app wrote (`wrote(_:_:title:)`).
 
 ### Tests

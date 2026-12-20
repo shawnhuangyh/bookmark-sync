@@ -38,6 +38,7 @@ final class ICloudUploader {
     /// Journaled edits, as of the last `check`.
     private var pending: Int?
     private var deadline: Task<Void, Never>?
+    private var cooling: Task<Void, Never>?
 
     init() {
         let center = UNUserNotificationCenter.current()
@@ -45,8 +46,8 @@ final class ICloudUploader {
         center.requestAuthorization(options: [.alert]) { _, _ in }
         // Safari may quit with edits still waiting, for example if it was open but never uploaded them.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
-            guard (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == Self.safari else { return }
-            MainActor.assumeIsolated { self?.recheck() }
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication, app.bundleIdentifier == Self.safari else { return }
+            MainActor.assumeIsolated { self?.safariQuit(app) }
         }
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             guard (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier == Self.safari else { return }
@@ -72,23 +73,22 @@ final class ICloudUploader {
         waiting[id] = c
     }
 
-    /// Called with each new snapshot. `pending` counts journaled edits; `nil` means Safari doesn't use iCloud.
-    func check(pending: Int?) {
+    /// Called with each new snapshot. `pending` counts journaled edits; `nil` means Safari doesn't use
+    /// iCloud. While syncing is paused, `mayOpen` is false: no new Safari, but one already open is seen through.
+    func check(pending: Int?, mayOpen: Bool) {
         self.pending = Paths.sandboxHome == nil ? pending : nil
         defer { report() }
-        guard let pending = self.pending else {
-            order = []; waiting = [:]
-            return
-        }
-        if pending == 0 {
-            failures = 0
+        guard let pending = self.pending, pending > 0 else {
             finish()
+            cooling?.cancel()
+            retryAt = nil
+            failures = 0
             let done = order.compactMap { waiting[$0] }
             order = []; waiting = [:]
-            if !done.isEmpty { notify(done) }
+            if self.pending == 0, !done.isEmpty { notify(done) }
             return
         }
-        guard launched == nil, !launching, retryAt == nil,
+        guard mayOpen, launched == nil, !launching, retryAt == nil,
               NSRunningApplication.runningApplications(withBundleIdentifier: Self.safari).isEmpty,
               let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.safari) else { return }
         let config = NSWorkspace.OpenConfiguration()
@@ -126,6 +126,15 @@ final class ICloudUploader {
         }
     }
 
+    private func safariQuit(_ app: NSRunningApplication) {
+        if app == launched {
+            finish()
+            // Not by the user, so it may have crashed. Opening it again right away could go on forever.
+            if !used { coolDown() }
+        }
+        recheck()
+    }
+
     /// Quits Safari if this app opened it and nobody has started using it since.
     private func finish() {
         deadline?.cancel()
@@ -142,10 +151,11 @@ final class ICloudUploader {
         failures += 1
         retryAt = Date(timeIntervalSinceNow: wait)
         report()
-        Task { [weak self] in
+        cooling = Task { [weak self] in
             try? await Task.sleep(for: .seconds(wait))
-            self?.retryAt = nil
-            self?.recheck()
+            guard let self, !Task.isCancelled else { return }
+            self.retryAt = nil
+            self.recheck()
         }
     }
 
@@ -168,7 +178,7 @@ final class ICloudUploader {
             let n = changes.lazy.filter { $0.verb == verb }.count
             return n > 0 ? "\(n) \(word)" : nil
         }
-        return "\(changes.count) changes from Chrome: " + counts.joined(separator: ", ")
+        return "\(changes.count) \(changes.count == 1 ? "change" : "changes") from Chrome: " + counts.joined(separator: ", ")
     }
 }
 
