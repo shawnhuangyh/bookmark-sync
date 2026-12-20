@@ -89,7 +89,9 @@ jobs:
           xcrun notarytool submit dist/notarize.zip "${credentials[@]}" --wait --timeout 45m \
             --output-format json | tee dist/notarization.json || true
           if [ "$(jq -r .status dist/notarization.json)" != Accepted ]; then
-            xcrun notarytool log "$(jq -r .id dist/notarization.json)" "${credentials[@]}"
+            # Without an ID nothing was submitted, and the error is above.
+            id="$(jq -r '.id // empty' dist/notarization.json)"
+            [ -z "$id" ] || xcrun notarytool log "$id" "${credentials[@]}"
             exit 1
           fi
           # A zip can't carry the ticket, so the app does, in a new zip.
