@@ -67,7 +67,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
         menu.addItem(ActionItem("Open Bookmark Sync", key: "o") { [window] in window.show() })
-        let now = ActionItem("Sync Now", key: "r") { [sync] in sync.syncSoon(after: 0) }
+        let now = ActionItem("Sync Now", key: "r") { [sync] in sync.syncNow() }
         now.isEnabled = sync.canSyncNow
         menu.addItem(now)
         menu.addItem(ActionItem(sync.paused ? "Resume Syncing" : "Pause Syncing") { [sync] in sync.paused.toggle() })

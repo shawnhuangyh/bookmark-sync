@@ -28,6 +28,8 @@ struct StatusLook {
             set("arrow.triangle.2.circlepath", "arrow.triangle.2.circlepath", .blue, "Syncing…", "Copying changes between Safari and Chrome.")
         case .upToDate:
             set(nil, "checkmark", .green, "Safari and Chrome match", Self.upToDateDetail(sync))
+        case .collecting:
+            set(nil, "ellipsis", .blue, "Changes are waiting in Chrome", "They sync together after a minute without edits.")
         case .paused:
             set("pause.circle", "pause.fill", .orange, "Syncing is paused", "Changes made now will sync when you resume.")
         case .waitingForChrome:

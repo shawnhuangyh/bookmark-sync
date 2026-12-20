@@ -6,6 +6,8 @@ import SyncCore
 final class SyncController: ObservableObject {
     enum Status: Equatable {
         case starting, needsAccess, waitingForChrome, syncing, upToDate, paused
+        /// Chrome is being edited, and its changes wait until that stops.
+        case collecting
         case needsFirstSync([FirstSync: Preview])
         /// `missing` are the bookmarks that disappeared from this browser and are still in the other.
         case needsApproval(from: Side, missing: [SyncRecord.Item])
@@ -29,7 +31,7 @@ final class SyncController: ObservableObject {
     @Published private(set) var iCloud = ICloudUploader.State.off
     @Published private(set) var loginItemError: String?
     @Published var paused = UserDefaults.standard.bool(forKey: "paused") {
-        didSet { UserDefaults.standard.set(paused, forKey: "paused"); syncSoon(after: 0) }
+        didSet { UserDefaults.standard.set(paused, forKey: "paused"); syncNow() }
     }
 
     let history = HistoryStore()
@@ -47,6 +49,11 @@ final class SyncController: ObservableObject {
     private var approved = [0, 0]
     private var scheduled: Task<Void, Never>?
     private var retry: Task<Void, Never>?
+    /// Edits made in Chrome that no sync has read yet: when the first and the latest were reported.
+    private var edits: (first: ContinuousClock.Instant, last: ContinuousClock.Instant)?
+    private var settling: Task<Void, Never>?
+    /// Until then, changes in Chrome are taken for what a sync wrote there.
+    private var echoUntil = ContinuousClock.now
     private var failures = 0
     private var safariStamp: Date?
     private var poll: Timer?
@@ -54,10 +61,12 @@ final class SyncController: ObservableObject {
     var chromeConnected: Bool { instance != nil }
     /// A first sync has been done, if not necessarily with the Chrome profile connected now.
     var isSetUp: Bool { baseline != nil }
+    /// A first sync has been done with the Chrome profile connected now.
+    private var isPaired: Bool { instance != nil && baseline?.chromeInstance == instance }
     /// Whether asking for a sync now would do anything. The other states wait for the user or for Chrome.
     var canSyncNow: Bool {
         switch status {
-        case .upToDate, .problem: !paused
+        case .upToDate, .collecting, .problem: !paused
         default: false
         }
     }
@@ -71,7 +80,7 @@ final class SyncController: ObservableObject {
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: Paths.support.path)
             baseline = (try? Data(contentsOf: Paths.baseline)).flatMap { try? JSONDecoder().decode(Baseline.self, from: $0) }
             chrome.onInstance = { [weak self] i in MainActor.assumeIsolated { self?.connected(i) } }
-            chrome.onChanged = { [weak self] in MainActor.assumeIsolated { self?.syncSoon(after: 0.3) } }
+            chrome.onChanged = { [weak self] in MainActor.assumeIsolated { self?.chromeEdited() } }
             try installChromeSupport()
             try chrome.start()
         } catch {
@@ -98,6 +107,34 @@ final class SyncController: ObservableObject {
         if stamp != safariStamp || status == .needsAccess { safariStamp = stamp; syncSoon(after: 1) }
     }
 
+    /// How long Chrome must go without an edit before its changes sync, and how long they wait at most.
+    private static let quiet: Duration = .seconds(60), patience: Duration = .seconds(600)
+    /// When the edits in Chrome may sync.
+    private var settled: ContinuousClock.Instant? { edits.map { min($0.last + Self.quiet, $0.first + Self.patience) } }
+
+    /// Someone tidying up in Chrome makes one edit every few seconds. Synced one by one, each would open
+    /// Safari for an upload of its own, and fill the history and the backups. So wait for the last one.
+    private func chromeEdited() {
+        let now = ContinuousClock.now
+        // Nothing is written before the first sync, so its previews can follow along.
+        guard now >= echoUntil, isPaired else { return syncSoon(after: 0.3) }
+        edits = (edits?.first ?? now, now)
+        if status == .upToDate { status = .collecting }
+        settling?.cancel()
+        settling = Task {
+            guard let settled else { return }
+            try? await Task.sleep(until: settled, clock: .continuous)
+            if !Task.isCancelled { syncSoon(after: 0) }
+        }
+    }
+
+    /// For when the user asks: doesn't wait for edits in Chrome to stop.
+    func syncNow(_ choice: MergeOptions? = nil) {
+        settling?.cancel()
+        edits = nil
+        Task { await sync(choice) }
+    }
+
     /// Waits for things to settle, since iCloud and Chrome Sync often deliver changes in bursts.
     func syncSoon(after delay: Double) {
         scheduled?.cancel()
@@ -114,12 +151,12 @@ final class SyncController: ObservableObject {
         retry = Task { try? await Task.sleep(for: .seconds(delay)); if !Task.isCancelled { syncSoon(after: 0) } }
     }
 
-    func firstSync(_ mode: FirstSync) { Task { await sync(.init(firstSync: mode)) } }
-    func restoreDeleted() { Task { await sync(.init(restoreDeletions: true)) } }
+    func firstSync(_ mode: FirstSync) { syncNow(.init(firstSync: mode)) }
+    func restoreDeleted() { syncNow(.init(restoreDeletions: true)) }
     /// `side` is the browser they disappeared from. If more are gone by now, it asks again.
     func approveDeletions(from side: Side, count: Int) {
         approved[side.other.rawValue] = count
-        Task { await sync() }
+        syncNow()
     }
 
     private func sync(_ choice: MergeOptions? = nil) async {
@@ -156,6 +193,16 @@ final class SyncController: ObservableObject {
         uploader.check(pending: s.pendingUploads, mayOpen: !paused)
         guard !paused else { status = .paused; return }
         guard let instance else { status = .waitingForChrome; return }
+        // Checked here, as syncs for other reasons must wait too. One follows each upload, which rewrites
+        // Safari's file, and it would take along half of what is being tidied up.
+        if isPaired, let settled, settled > .now {
+            switch status {
+            case .needsApproval, .problem: break // Still true, and more useful to know.
+            default: status = .collecting
+            }
+            return
+        }
+        edits = nil // Before reading: an edit made during the read may not be in it.
         let c = try await chrome.tree()
         // Another profile connected meanwhile: that tree isn't the one `instance` has a baseline for.
         guard self.instance == instance else { again = true; return }
@@ -213,7 +260,11 @@ final class SyncController: ObservableObject {
                 }
             }
             if self.instance == instance {
+                let writes = !plan.ops[1].isEmpty
+                if writes { echoUntil = .now + .seconds(3600) }
                 (results[1], chromeChanged) = await chrome.apply(plan.ops[1], expecting: c.stamp)
+                // The extension reports changes a moment late. If it refused, they are someone else's.
+                if writes { echoUntil = .now + .seconds(chromeChanged ? 0 : 3) }
             } else {
                 // Gone, or another profile by now, which must not get edits meant for this one. An
                 // extension too old for stamps couldn't tell.
@@ -249,7 +300,7 @@ final class SyncController: ObservableObject {
             status = .problem("\(failed.count == 1 ? "1 change" : "\(failed.count) changes") couldn't be made, and will be tried again: \(f.error ?? "unknown")")
             retrySoon(after: backOff(from: 30))
         } else {
-            status = .upToDate
+            status = edits == nil ? .upToDate : .collecting
             failures = 0
         }
     }

@@ -77,7 +77,7 @@ private struct MainView: View {
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button(sync.paused ? "Resume Syncing" : "Pause Syncing", systemImage: sync.paused ? "play.fill" : "pause.fill") { sync.paused.toggle() }
                         .help(sync.paused ? "Resume syncing" : "Pause syncing")
-                    Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") { sync.syncSoon(after: 0) }
+                    Button("Sync Now", systemImage: "arrow.triangle.2.circlepath") { sync.syncNow() }
                         .help("Sync now")
                         .keyboardShortcut("r")
                         .disabled(!sync.canSyncNow)

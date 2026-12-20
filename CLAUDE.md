@@ -85,7 +85,7 @@ Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-syn
   **Chrome's stamp** stands in for Safari's fingerprint. Every bookmark event in the extension bumps a counter, and the stamp is `<worker epoch>:<count>`.
   - `getTree` returns the stamp taken *before* it reads the tree.
   - The first `apply` batch sends that stamp back as `expect`. If Chrome changed in between, the extension replies `stale` and applies nothing, and the app sends no further batches.
-  - The cycle then records those ops as failed (Safari's half stays applied), stays "syncing", and syncs again after 1 s.
+  - The cycle then records those ops as failed (Safari's half stays applied), and syncs again after 1 s, or once the edits in Chrome have settled.
   - An extension too old to send a stamp just isn't checked.
 - **SafariStore.swift**: Safari has no API, so this edits `Bookmarks.plist` directly:
   - It takes Safari's cooperative lock (a `Library/Safari/lock` directory), also when its owner is gone or hasn't said who it is for 10 minutes, and checks a SHA-256 fingerprint from the snapshot. A mismatch throws `changedUnderneath`, and `SyncController` retries up to 4 times.
@@ -113,6 +113,7 @@ Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-syn
 - **Deletions:** choices that delete bookmarks confirm in an `NSAlert` whose default button is Cancel (`confirmDeletion`).
 - **History:** every cycle that applies ops saves a `SyncRecord` through `HistoryStore`: one JSON file per run in `History/` (0600), newest 100 kept, loaded in the background at launch. It is the only list of what happened. `SyncRecord.headline` is its one-line form, in the menu, the sidebar and Overview.
 - **Triggers:** an mtime poll of the Safari plist every 2 s, plus the extension's `changed`/`hello` messages. All of them go through the debounced `syncSoon`, whose task only waits: the run gets a task of its own, so a later call can't cancel it. Runs are serialized with the `running`/`again` flags, and a choice made during a run waits in `requested`. `retrySoon` is for retries (failed ops back off from 30 s to 1 h, errors from 15 s) and never puts off a sync that is due sooner.
+- **Edits in Chrome wait** (`chromeEdited`, status `collecting`) until there have been none for 60 s, at most 10 minutes, so tidying up by hand is one sync and opens Safari once. `cycle` enforces it, after `uploader.check` and before reading Chrome, because syncs for other reasons must wait too: each upload rewrites Safari's plist, which triggers one. Whatever the user asks for goes through `syncNow`, which doesn't wait. `changed` messages during an `apply` and for 3 s after it are the app's own writes coming back (`echoUntil`) and don't start a wait.
 - **A cycle:**
   1. Snapshot Safari and fetch Chrome's tree (with its stamp).
   2. With no valid baseline, show the three first-sync previews and stop.

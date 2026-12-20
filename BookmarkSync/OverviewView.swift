@@ -41,7 +41,7 @@ struct OverviewView: View {
             if SetupStep(sync) == nil {
                 switch sync.status {
                 case .paused: Button("Resume Syncing") { sync.paused = false }
-                case .problem: Button("Try Again") { sync.syncSoon(after: 0) }
+                case .problem: Button("Try Again") { sync.syncNow() }
                 case .needsAccess: Button("Open Full Disk Access Settings…") { sync.openAccessSettings() }
                 case .waitingForChrome:
                     Button("Open Chrome") { sync.openChrome() }
