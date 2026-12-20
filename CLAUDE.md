@@ -66,7 +66,7 @@ Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-syn
   3. `resolve` sets title/url per side, and `mergeOrder` sets sibling order.
   4. `generateOps` emits ops per side in a fixed order: bookmark deletes first, then a top-down pass of create/move/update (a longest-increasing-subsequence keeps moves to a minimum), then empty-folder deletes, deepest first.
   `Merger.nextBaseline` builds the next baseline from the actual `OpResult`s. Whatever failed is recorded so that the next run, which is an ordinary one without the user's first-sync or restore choice, reaches the same result:
-  - A failed update, move or delete keeps its old entry. With no old entry (first sync), the failing browser's current state becomes the ancestor, and a replaced item gets an entry on both sides, so it reads as deleted rather than new.
+  - A failed update, move or delete keeps its old entry, but with the IDs the browsers have now. An item matched by content or made again has a new one, and with the old one the next run would add a copy. With no old entry (first sync), the failing browser's current state becomes the ancestor, and a replaced item gets an entry on both sides, so it reads as deleted rather than new.
   - A failed create gets no entry: the item is still in one browser only, so it is new there. Its old entry would read as deleted from the other.
   - A failed reorder keeps the folder's old `order`. The merged order would make the browser that missed it look like the one just reordered.
   - `permanent: true` (such as an invalid URL) isn't retried: a refused create records that side as `nil`, and a refused update records each side as it is.

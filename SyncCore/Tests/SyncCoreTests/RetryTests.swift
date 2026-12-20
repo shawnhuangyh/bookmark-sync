@@ -76,6 +76,47 @@ final class RetryTests: XCTestCase {
         XCTAssertEqual(w.c, want)
     }
 
+    /// Chrome's Mobile Bookmarks can't be deleted, so the baseline forgets it once its copy in Safari is.
+    /// What is left in it must not look moved there by the user.
+    func testDeletionFromMobileBookmarksSurvivesAFailedRun() throws {
+        let w = try world()
+        w.chrome.tree.nodes["3"] = FlatNode(id: "3", kind: .folder, title: "Mobile Bookmarks", url: nil, parent: RootRef.other, permanent: true)
+        w.chrome.tree.children["3"] = []
+        w.chrome.tree.children[RootRef.other] = ["3"]
+        _ = w.chrome.apply([create("M", in: "3")])
+        try w.sync()
+        try w.safari.edit([Op(verb: .delete, ref: w.safariID("M"), kind: .bookmark), Op(verb: .delete, ref: w.safariID("Mobile Bookmarks"), kind: .folder)])
+        try sync(w, chromeDoes: 0)
+        try w.sync()
+        XCTAssertFalse((w.s + w.c).contains { $0.contains("M|https") })
+        XCTAssertTrue(try w.sync().isEmpty)
+    }
+
+    /// Renamed in Chrome and deleted in Safari, so it is made again in Safari. Then Chrome fails to move it.
+    func testItemMadeAgainInSafariIsNotDuplicatedAfterAFailedRun() throws {
+        let w = World(try Fixture.make(bar: [Fixture.leaf("A", "https://a.example/"), Fixture.leaf("B", "https://b.example/"), Fixture.list("Old")]))
+        try w.sync(.init(firstSync: .merge))
+        try w.safari.edit([Op(verb: .move, ref: w.safariID("B"), kind: .bookmark, parent: RootRef.bar), Op(verb: .delete, ref: w.safariID("Old"), kind: .folder)])
+        _ = w.chrome.apply([Op(verb: .update, ref: w.chromeID("Old"), kind: .folder, title: "New"), create("C", in: RootRef.bar, after: w.chromeID("A"))])
+        try sync(w, chromeDoes: 0)
+        XCTAssertTrue(try w.sync().ops[0].isEmpty, "Safari already has it")
+        XCTAssertEqual(titles(w.chrome.tree, RootRef.bar), ["B", "New", "A", "C"])
+        XCTAssertEqual(w.s, w.c)
+    }
+
+    /// Chrome has a new ID for a bookmark (as after a Chrome Sync re-download) that was renamed in Safari.
+    func testReissuedIDSurvivesAFailedRun() throws {
+        let w = try world()
+        try w.safari.edit([Op(verb: .update, ref: w.safariID("B"), kind: .bookmark, title: "B2", url: "https://b.example/"), create("D", in: RootRef.other)])
+        _ = w.chrome.apply([Op(verb: .delete, ref: w.chromeID("B"), kind: .bookmark), create("B", in: RootRef.bar, after: w.chromeID("A"))])
+        try sync(w, chromeDoes: 0)
+        // Edited again before the retry, so its content no longer tells what it was.
+        _ = w.chrome.apply([Op(verb: .move, ref: w.chromeID("B"), kind: .bookmark, parent: RootRef.other)])
+        try w.sync()
+        XCTAssertEqual(w.s.filter { $0.contains("https://b.example/") }.count, 1)
+        XCTAssertEqual(w.s, w.c)
+    }
+
     func testRefusedEditIsNotRetriedForever() throws {
         let w = try world()
         try w.safari.edit([Op(verb: .update, ref: w.safariID("A"), kind: .bookmark, title: "A", url: "bad:thing")])

@@ -163,7 +163,15 @@ public enum Merger {
             // with its old one it could count as deleted from the other.
             if uncreated.contains(pair) { continue }
             if let s = failed[pair] {
-                if let b = t.base { out.entries[pair] = b } else if let n = t.nodes[s], let o = t.nodes[1 - s] {
+                if var b = t.base {
+                    // With the IDs of now. Those of then are gone if the item was matched by its content, or was
+                    // deleted in the other browser and has just been made again: the next run would add a copy.
+                    for x in 0...1 { if let n = t.nodes[x] { b.sides[x]?.id = n.id } }
+                    if let r = created[1 - s][pair], let id = r.id {
+                        b.sides[1 - s] = SideInfo(id: id, title: r.title ?? t.want[1 - s].title, url: r.url ?? t.want[1 - s].url)
+                    }
+                    out.entries[pair] = b
+                } else if let n = t.nodes[s], let o = t.nodes[1 - s] {
                     // Matched for the first time in this run. What the failing browser still has becomes the
                     // common ancestor, so the other one's version counts as the change.
                     let ids = s == 0 ? [n.id, o.id] : [o.id, n.id]
