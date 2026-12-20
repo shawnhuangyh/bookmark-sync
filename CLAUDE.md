@@ -48,7 +48,9 @@ swift run --package-path SyncCore bookmark-sync-plan [ChromeProfile]  # read-onl
 Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-sync-host ⇄ (unix socket sync.sock) ⇄ Bookmark Sync.app ⇄ Bookmarks.plist ⇄ Safari
 ```
 
-**All decisions are made in Swift.** `background.js` is a thin adapter. It handles one request at a time, across reconnections too. It answers `getTree` (a snapshot) and `apply` (runs ops) and sends a debounced `changed` event. `bookmark-sync-host` is a dumb frame pipe. Both legs use Chrome's native-messaging framing (4-byte little-endian length + JSON, `Wire`), so the host forwards frames unchanged. When the host reaches the app it sends `hello?`, so the extension re-announces its `instance` ID. The app accepts one Chrome connection at a time.
+**All decisions are made in Swift.** `background.js` is a thin adapter. It handles one request at a time, across reconnections too. It answers `getTree` (a snapshot) and `apply` (runs ops) and sends a debounced `changed` event. `bookmark-sync-host` is a dumb frame pipe. Both legs use Chrome's native-messaging framing (4-byte little-endian length + JSON, `Wire`), so the host forwards frames unchanged. When the host reaches the app it sends `hello?`, so the extension re-announces its `instance` ID. The app accepts one Chrome connection at a time. A host that is hung up on at once (another profile is connected) waits longer before each new try, up to 16 s.
+
+`ChromeLink` writes on a serial queue, never under its lock: a stuck Chrome blocks the write, and only dropping the connection ends it. That is what a request without a reply for 60 s does.
 
 **Chrome is written only through the extension**, never by editing its `Bookmarks` file. Chrome holds bookmarks in memory and overwrites that file, Chrome Sync ignores edits it didn't make (its `sync_metadata` would re-merge and bring deletions back), and newer Chrome also keeps an encrypted copy. AppleScript can't reorder or move, and it deletes folders with their contents.
 
