@@ -12,9 +12,13 @@ const epoch = crypto.randomUUID();
 let edits = 0;
 const stamp = () => `${epoch}:${edits}`;
 
-async function instanceId() {
-  const { instance } = await chrome.storage.local.get("instance");
-  if (instance) return instance;
+// Looked up once. On the first run two callers at a time would each make up an ID, and the app could tie
+// its baseline to the one that isn't stored.
+let instance = null;
+const instanceId = () => (instance ??= storedInstance().catch((e) => { instance = null; throw e; }));
+async function storedInstance() {
+  const { instance: known } = await chrome.storage.local.get("instance");
+  if (known) return known;
   const fresh = crypto.randomUUID();
   await chrome.storage.local.set({ instance: fresh });
   return fresh;
