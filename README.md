@@ -57,14 +57,34 @@ Open `BookmarkSync.xcodeproj`. It builds the app and the native host. The sync e
 
 ## Release
 
-The app updates itself with [Sparkle](https://sparkle-project.org), from the releases of this repository. Installed copies find an update within a day.
+The app updates itself with [Sparkle](https://sparkle-project.org), from the releases of this repository. Installed copies find an update within a day. GitHub Actions builds, signs, notarizes and publishes both channels (`.github/workflows/release.yml`).
 
 | | Release | Beta |
 | --- | --- | --- |
-| On GitHub | A release per version, tagged `v<version>` | One prerelease, tagged `beta`, whose files are replaced |
+| Published by | A tag `v<version>` on the `release` branch | A push to `main`, unless it changes only Markdown files |
+| On GitHub | A release per version | One prerelease, tagged `beta`, whose files are replaced |
 | Who gets it | Everyone | Those who turn on Receive Beta Updates |
 
+To publish a release, raise `MARKETING_VERSION` in the project, commit, and move `release` up to `main`:
+
+```sh
+git tag v1.0.1
+git push origin main main:release v1.0.1
+```
+
 - Each has two files: the app in a `.zip`, signed with Developer ID and notarized, and the `appcast.xml` that Sparkle's `generate_appcast` makes for it. The name of the `.zip` has no spaces, because GitHub would replace them and break the link in `appcast.xml`.
-- Sparkle compares build numbers, not versions, so every published build needs a higher one than the last.
+- Sparkle compares build numbers, not versions, so every published build needs a higher one than the last. It is the number of commits. A fix made on `release` has to be merged back into `main`.
+- The release notes are the `feat:` and `fix:` commits since the last release.
+- A release stays a draft until it is complete. If a run fails, run it again.
+
+The workflow needs these repository secrets:
+
+| Secret | What it is |
+| --- | --- |
+| `DEVELOPER_ID_P12` | The "Developer ID Application" certificate with its private key, exported from Keychain Access as `.p12`, in Base64 |
+| `DEVELOPER_ID_P12_PASSWORD` | The password chosen for that export |
+| `NOTARY_KEY` | The contents of the `.p8` file of an App Store Connect API team key |
+| `NOTARY_KEY_ID`, `NOTARY_ISSUER_ID` | Its Key ID and Issuer ID, from the same page |
+| `SPARKLE_PRIVATE_KEY` | The contents of the file that `generate_keys -x <file>` writes |
 
 The private key that signs updates is in the login keychain ("Private key for signing Sparkle updates"). Keep a backup. `generate_keys` and `generate_appcast` are in `.build/xcode/SourcePackages/artifacts/sparkle/Sparkle/bin`.

@@ -1,0 +1,119 @@
+name: Release
+
+# Two channels: a push to main publishes a beta, a tag `v<version>` on the release branch a release.
+# README.md says what each consists of and which secrets this needs. scripts/release.py has the checks.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore: ['**.md'] # Doesn't apply to tags.
+
+permissions:
+  contents: write
+
+# One beta at a time: of those that wait, GitHub keeps the newest. A beta never cancels a release.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: xcode-27 # With the Xcode that GitHub makes the default, so never a beta.
+    timeout-minutes: 90
+    env:
+      APP: dist/export/Bookmark Sync.app
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # The build number is the number of commits.
+
+      - name: Choose the channel and build number
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -m unittest discover -s scripts
+          python3 scripts/release.py prepare
+          xcodebuild -version
+
+      - name: Test
+        run: swift test --package-path SyncCore
+
+      - name: Install signing credentials
+        env:
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          signing="$RUNNER_TEMP/signing"
+          keychain="$signing/signing.keychain-db"
+          password="$(uuidgen)"
+          mkdir "$signing"
+          printf '%s' "${NOTARY_KEY:?is not set}" > "$signing/notary.p8"
+          printf '%s' "${DEVELOPER_ID_P12:?is not set}" | base64 --decode > "$signing/developer-id.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$signing/developer-id.p12" -P "$DEVELOPER_ID_P12_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          rm "$signing/developer-id.p12"
+          security find-identity -v -p codesigning "$keychain" | grep 'Developer ID Application'
+
+      - name: Archive and export
+        run: |
+          set -euo pipefail
+          xcodebuild archive -project BookmarkSync.xcodeproj -scheme BookmarkSync \
+            -configuration Release -destination 'generic/platform=macOS' \
+            -derivedDataPath .build/xcode -archivePath dist/BookmarkSync.xcarchive \
+            -onlyUsePackageVersionsFromResolvedFile CURRENT_PROJECT_VERSION="$BUILD" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY='Developer ID Application'
+          xcodebuild -exportArchive -archivePath dist/BookmarkSync.xcarchive \
+            -exportOptionsPlist scripts/ExportOptions.plist -exportPath dist/export
+          codesign --verify --deep --strict "$APP"
+          python3 scripts/release.py check-app
+
+      - name: Notarize, staple and zip
+        env:
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          credentials=(--key "$RUNNER_TEMP/signing/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID")
+          ditto -c -k --keepParent "$APP" dist/notarize.zip
+          xcrun notarytool submit dist/notarize.zip "${credentials[@]}" --wait --timeout 45m \
+            --output-format json | tee dist/notarization.json || true
+          if [ "$(jq -r .status dist/notarization.json)" != Accepted ]; then
+            xcrun notarytool log "$(jq -r .id dist/notarization.json)" "${credentials[@]}"
+            exit 1
+          fi
+          # A zip can't carry the ticket, so the app does, in a new zip.
+          xcrun stapler staple "$APP"
+          xcrun stapler validate "$APP"
+          mkdir -p dist/updates
+          ditto -c -k --keepParent "$APP" "dist/updates/$ASSET"
+
+      - name: Generate the Sparkle feed
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release.py notes
+          printf '%s' "${SPARKLE_PRIVATE_KEY:?is not set}" |
+            .build/xcode/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_appcast --ed-key-file - \
+              --download-url-prefix "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/" \
+              --embed-release-notes dist/updates
+          python3 scripts/release.py check-feed
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release.py publish
+
+      - name: Remove signing credentials
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing/signing.keychain-db" || true
+          rm -rf "$RUNNER_TEMP/signing"
