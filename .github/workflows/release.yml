@@ -1,7 +1,7 @@
 name: Release
 
 # Two channels: a push to main publishes a beta, a tag `v<version>` on the release branch a release.
-# README.md says what each consists of and which secrets this needs. scripts/release.py has the checks.
+# README.md says what each consists of. scripts/release.py has the checks.
 
 on:
   push:

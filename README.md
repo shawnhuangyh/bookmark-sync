@@ -43,7 +43,7 @@ Reading List, tab groups and managed bookmarks are left alone.
 
 ## How Safari is written
 
-Safari has no bookmarks API, so `SafariStore` edits `Bookmarks.plist` under Safari's own lock and records each edit in `Sync.Changes`, the journal iCloud uploads from. The format is undocumented and was checked against Safari 27.2. If the file doesn't look as expected, the app stops instead of writing. Safari's sync agent only uploads when Safari asks it to, and it refuses requests from other apps. So when edits are waiting and Safari is closed, the app opens Safari hidden, waits for the upload, and quits it again.
+Safari has no bookmarks API, so `SafariStore` edits `Bookmarks.plist` under Safari's own lock and records each edit in `Sync.Changes`, the journal iCloud uploads from. The format is undocumented and was checked against Safari 27.3. If the file doesn't look as expected, the app stops instead of writing. Safari's sync agent only uploads when Safari asks it to, and it refuses requests from other apps. So when edits are waiting and Safari is closed, the app opens Safari hidden, waits for the upload, and quits it again.
 
 ## Develop
 
@@ -51,6 +51,7 @@ Open `BookmarkSync.xcodeproj`. It builds the app and the native host. The sync e
 
 - ⌘R runs the app with the host and extension bundled in. Quit any installed copy first: both would claim the same connection to Chrome.
 - ⌘U, or `swift test --package-path SyncCore`, runs unit and fuzz tests (`FUZZ_SEEDS=1500` for a long run).
+- `python3 -m unittest discover -s scripts` tests the release script.
 - `swift run --package-path SyncCore bookmark-sync-plan` previews a first sync, read-only.
 - The app icon is `BookmarkSync/AppIcon.icon`. Edit it with Icon Composer, which comes with Xcode.
 - `BOOKMARKSYNC_HOME=/some/folder` runs everything against a sandbox instead of your real bookmarks. The scheme has it ready, off by default, under Edit Scheme → Run → Environment Variables.
@@ -76,15 +77,3 @@ git push origin main main:release v1.0.1
 - Sparkle compares build numbers, not versions, so every published build needs a higher one than the last. It is the number of commits. A fix made on `release` has to be merged back into `main`.
 - The release notes are the `feat:` and `fix:` commits since the last release.
 - A release stays a draft until it is complete. If a run fails, run it again.
-
-The workflow needs these repository secrets:
-
-| Secret | What it is |
-| --- | --- |
-| `DEVELOPER_ID_P12` | The "Developer ID Application" certificate with its private key, exported from Keychain Access as `.p12`, in Base64 |
-| `DEVELOPER_ID_P12_PASSWORD` | The password chosen for that export |
-| `NOTARY_KEY` | The contents of the `.p8` file of an App Store Connect API team key |
-| `NOTARY_KEY_ID`, `NOTARY_ISSUER_ID` | Its Key ID and Issuer ID, from the same page |
-| `SPARKLE_PRIVATE_KEY` | The contents of the file that `generate_keys -x <file>` writes |
-
-The private key that signs updates is in the login keychain ("Private key for signing Sparkle updates"). Keep a backup. `generate_keys` and `generate_appcast` are in `.build/xcode/SourcePackages/artifacts/sparkle/Sparkle/bin`.
