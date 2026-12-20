@@ -8,6 +8,8 @@ import Sparkle
 final class Updates: NSObject, ObservableObject {
     /// The version of an update that waits for the user or for the app to quit.
     @Published private(set) var waiting: String?
+    /// An update the user put off, but that is ready and goes in when the app quits.
+    private var putOff: String?
     private var controller: SPUStandardUpdaterController?
 
     override init() {
@@ -53,6 +55,10 @@ extension Updates: SPUUpdaterDelegate {
         waiting = item.displayVersionString
         return false // Sparkle keeps looking for newer ones.
     }
+
+    func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate item: SUAppcastItem, state: SPUUserUpdateState) {
+        putOff = choice == .dismiss && state.stage == .installing ? item.displayVersionString : nil
+    }
 }
 
 /// Without these, Sparkle opens its window behind those of other apps, where nobody sees it.
@@ -65,5 +71,8 @@ extension Updates: @preconcurrency SPUStandardUserDriverDelegate {
         if !handleShowingUpdate { waiting = update.displayVersionString }
     }
 
-    func standardUserDriverWillFinishUpdateSession() { waiting = nil }
+    func standardUserDriverWillFinishUpdateSession() {
+        waiting = putOff
+        putOff = nil
+    }
 }
