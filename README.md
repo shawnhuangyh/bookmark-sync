@@ -35,7 +35,7 @@ Reading List, tab groups and managed bookmarks are left alone.
 ## Behaviour
 
 - This Mac is the bridge: changes cross over while it is awake with the app and Chrome running. Anything missed is caught up later.
-- If both browsers change the same bookmark differently, Safari wins. An edit beats a deletion.
+- If both browsers change the same bookmark differently, Safari wins. An edit beats a deletion, and so does moving a bookmark to another folder.
 - If more than 10 bookmarks and over 20% would be deleted at once, or one browser suddenly has none left, the app asks first.
 - Changes from Chrome reach iCloud only while Safari runs. If it's closed, the app opens it in the background for the upload, then posts a notification saying what was synced.
 - Both browsers are backed up before every write, in `~/Library/Application Support/BookmarkSync/Backups`. Safari's backups are copies of `Bookmarks.plist`. Chrome's are bookmark HTML files: to restore one, import it in Chrome (Bookmarks and Lists → Import Bookmarks and Settings → Bookmarks HTML File).

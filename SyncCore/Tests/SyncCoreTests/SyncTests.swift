@@ -61,6 +61,21 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(w.c, ["root:bar", "  Edited|https://one.example/", "  Two|https://two.example/", "  Dev|folder", "    Fresh|https://fresh.example/", "root:other"])
     }
 
+    /// Filed elsewhere in one browser, while the other deleted it along with its old folder.
+    func testMoveBeatsDelete() throws {
+        for side in Side.allCases {
+            let w = try world()
+            let move = { (id: (String) -> String) in [Op(verb: .move, ref: id("Git"), kind: .bookmark, parent: RootRef.bar)] }
+            let delete = { (id: (String) -> String) in [Op(verb: .delete, ref: id("Git"), kind: .bookmark), Op(verb: .delete, ref: id("Dev"), kind: .folder)] }
+            try w.safari.edit((side == .safari ? move : delete)(w.safariID))
+            _ = w.chrome.apply((side == .chrome ? move : delete)(w.chromeID))
+            try w.sync()
+            XCTAssertEqual(w.s, ["root:bar", "  Git|https://git.example/", "  One|https://one.example/", "  Two|https://two.example/", "root:other"], "moved in \(side.name)")
+            XCTAssertEqual(w.s, w.c)
+            XCTAssertTrue(try w.sync().isEmpty)
+        }
+    }
+
     func testFirstSyncModes() throws {
         for mode in FirstSync.allCases {
             let w = World(try Fixture.make(bar: [Fixture.leaf("A", "https://a.example/"), Fixture.leaf("B", "https://b.example/")]))

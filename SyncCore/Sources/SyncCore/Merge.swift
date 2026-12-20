@@ -80,11 +80,15 @@ public enum Merger {
                 continue
             }
             let edited = e.sides[k].map { $0.title != n[k]!.title || $0.url != n[k]!.url } ?? true
+            // Filed elsewhere by the user. Folders don't count, as they would survive without their contents.
+            // Nor does a browser-owned folder that isn't in the baseline: it gets a new pair in every run.
+            let folder = trees[k].nodes[n[k]!.parent]
+            let moved = n[k]!.kind == .bookmark && p[k]! != e.parent && (folder?.permanent != true || base.entries[p[k]!] != nil)
             if e.sides[o] == nil {
                 keep.insert(pair)
                 include[pair]![o] = edited
-            } else if options.restoreDeletions || edited {
-                keep.insert(pair) // An edit beats a deletion: never lose the user's newer work.
+            } else if options.restoreDeletions || edited || moved {
+                keep.insert(pair) // An edit or a move beats a deletion: never lose the user's newer work.
             }
         }
         breakCycles(&parent, keep: keep, nodes: nodes, pairOf: pairOf, pref: pref)
