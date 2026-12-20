@@ -87,7 +87,9 @@ final class SyncController: ObservableObject {
         self.instance = instance
         failures = 0
         // Once only, so an extension that can't do it (older than 1.0.2) still syncs.
-        if instance != nil, (try? FileManager.default.removeItem(at: Paths.extensionChanged)) != nil { chrome.reloadExtension() }
+        if instance != nil, (try? FileManager.default.removeItem(at: Paths.extensionChanged)) != nil {
+            chrome.reloadExtension { try? Data().write(to: Paths.extensionChanged) }
+        }
         syncSoon(after: 0.5)
     }
 
@@ -204,7 +206,14 @@ final class SyncController: ObservableObject {
                     return unfinished
                 }
             }
-            (results[1], chromeChanged) = await chrome.apply(plan.ops[1], expecting: c.stamp)
+            if self.instance == instance {
+                (results[1], chromeChanged) = await chrome.apply(plan.ops[1], expecting: c.stamp)
+            } else {
+                // Gone, or another profile by now, which must not get edits meant for this one. An
+                // extension too old for stamps couldn't tell.
+                results[1] = plan.ops[1].map { _ in .failed("Chrome disconnected.") }
+                chromeChanged = true
+            }
             // Refused by Chrome with nothing for Safari, the run changed nothing: the retry is the history.
             if !chromeChanged || !plan.ops[0].isEmpty {
                 let done = results

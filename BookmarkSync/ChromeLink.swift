@@ -29,7 +29,11 @@ final class ChromeLink: @unchecked Sendable {
     var onInstance: (String?) -> Void = { _ in }
     var onChanged: () -> Void = {}
 
+    /// Guards the three below. Never held while writing: with Chrome stuck, a write blocks until the
+    /// connection is dropped, and dropping it takes this lock.
     private let lock = NSLock()
+    /// Writes happen here, queued under `lock`, so all of them for one connection come before its `close`.
+    private let writer = DispatchQueue(label: "BookmarkSync.chrome", qos: .userInitiated)
     private var fd: Int32 = -1
     private var nextID = 0
     private var waiting: [Int: CheckedContinuation<Incoming, Error>] = [:]
@@ -71,7 +75,8 @@ final class ChromeLink: @unchecked Sendable {
             // Queued before the next connection can be accepted, so it never lands after that one's hello.
             DispatchQueue.main.async { self.onInstance(nil) }
             fd = -1
-            close(c)
+            shutdown(c, SHUT_RDWR) // Ends a write that is still blocked.
+            writer.async { close(c) }
             return Array(waiting.keys)
         }
         orphans.forEach { finish($0, .failure(ChromeError("Chrome disconnected."))) }
@@ -81,21 +86,40 @@ final class ChromeLink: @unchecked Sendable {
 
     private func request(_ type: String, ops: [Op]? = nil, first: Bool? = nil, expect: String? = nil) async throws -> Incoming {
         let reply: Incoming = try await withCheckedThrowingContinuation { k in
-            let (id, ok) = lock.withLock { () -> (Int, Bool) in
+            let offline = ChromeError("Chrome isn't connected.")
+            let (id, sent) = lock.withLock { () -> (Int, Bool) in
                 nextID += 1
                 waiting[nextID] = k
-                guard fd >= 0, let body = try? JSONEncoder().encode(Outgoing(type: type, id: nextID, ops: ops, first: first, expect: expect)) else { return (nextID, false) }
-                return (nextID, Wire.writeFrame(fd, body))
+                let id = nextID, c = fd
+                guard c >= 0, let body = try? JSONEncoder().encode(Outgoing(type: type, id: id, ops: ops, first: first, expect: expect)) else { return (id, false) }
+                writer.async { if !Wire.writeFrame(c, body) { self.finish(id, .failure(offline)) } }
+                return (id, true)
             }
-            if !ok { finish(id, .failure(ChromeError("Chrome isn't connected."))) }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 60) { self.finish(id, .failure(ChromeError("Chrome didn't respond."))) }
+            if !sent { return finish(id, .failure(offline)) }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 60) { self.giveUp(id) }
         }
         if let e = reply.error { throw ChromeError(e) }
         return reply
     }
 
+    /// No reply in time. Drops the connection too, as it may be stuck in the middle of a message. The host
+    /// connects again by itself, and the extension says hello once it is done with what held it up.
+    private func giveUp(_ id: Int) {
+        let k = lock.withLock { () -> CheckedContinuation<Incoming, Error>? in
+            let k = waiting.removeValue(forKey: id)
+            if k != nil, fd >= 0 { shutdown(fd, SHUT_RDWR) } // `serve` sees the end and cleans up.
+            return k
+        }
+        k?.resume(throwing: ChromeError("Chrome didn't respond."))
+    }
+
     /// Has Chrome read the extension's files again. It disconnects, then connects with the new code.
-    func reloadExtension() { lock.withLock { if fd >= 0 { _ = Wire.writeFrame(fd, Data(#"{"type":"reload"}"#.utf8)) } } }
+    func reloadExtension(ifNotSent: @escaping @Sendable () -> Void) {
+        lock.withLock {
+            let c = fd
+            writer.async { if c < 0 || !Wire.writeFrame(c, Data(#"{"type":"reload"}"#.utf8)) { ifNotSent() } }
+        }
+    }
 
     func tree() async throws -> Snapshot {
         let reply = try await request("getTree")
