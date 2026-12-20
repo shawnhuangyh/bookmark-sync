@@ -121,7 +121,7 @@ Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-syn
   5. Save the baseline.
 
   Parsing, merging, writing and building the record run in `offMain` (a detached task), so the menu stays responsive with big libraries. Anything called from there must be `nonisolated`, and `SafariStore` is `Sendable` for that reason.
-- **Backups:** they go to `Backups/`. Safari's are copies of `Bookmarks.plist`. Chrome's are bookmark HTML files (`BookmarkHTML`), restored by importing them in Chrome. The first-ever backup of each kind (`<Browser> original.*`, any extension) is kept, plus the 50 latest. A backup identical to the latest is skipped, so a sync that keeps failing can't push out the older ones.
+- **Backups:** they go to `Backups/`. Safari's are copies of `Bookmarks.plist`. Chrome's are bookmark HTML files (`BookmarkHTML`), restored by importing them in Chrome. The first-ever backup of each kind (`<Browser> original.*`, any extension) is kept, plus the 50 latest. A backup identical to the latest is skipped, so a sync that keeps failing can't push out the older ones. Their order is by file date, as the local time in the names can go back.
 - **`ICloudUploader`:** Safari's sync agent (`SafariBookmarksSyncAgent`) uploads the journal only when Safari asks it to. It rejects XPC requests from other apps ("Missing entitlement"), so private-API nudging doesn't work. Each cycle passes `Snapshot.pendingUploads` (the journal size; `nil` when iCloud is off) to the uploader:
   - It reports a `State` (off, up to date, uploading, waiting), shown on Safari's card.
   - If edits are waiting and Safari is closed, it opens Safari hidden. Once the journal is empty it quits Safari again, unless the user has switched to it since (`used`).

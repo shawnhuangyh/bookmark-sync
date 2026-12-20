@@ -261,7 +261,7 @@ final class SyncController: ObservableObject {
 
     // MARK: - Backups
 
-    private nonisolated static let stampFormat = Date.VerbatimFormatStyle(format: "\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)).\(minute: .twoDigits).\(second: .twoDigits)", timeZone: .current, calendar: Calendar(identifier: .gregorian))
+    private nonisolated static let stampFormat = Date.VerbatimFormatStyle(format: "\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)).\(minute: .twoDigits).\(second: .twoDigits).\(secondFraction: .fractional(3))", timeZone: .current, calendar: Calendar(identifier: .gregorian))
 
     private nonisolated static func makeBackupsFolder() throws {
         try FileManager.default.createDirectory(at: Paths.backups, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -278,13 +278,17 @@ final class SyncController: ObservableObject {
     private nonisolated static func saveBackup(_ data: Data, _ name: String, _ ext: String) throws {
         let fm = FileManager.default
         try makeBackupsFolder() // The user may have deleted it.
-        let names = try fm.contentsOfDirectory(atPath: Paths.backups.path)
-        let original = names.first { $0.hasPrefix("\(name) original.") }, first = original == nil
-        if let last = names.filter({ $0.hasPrefix(name + " 2") }).max() ?? original, (try? Data(contentsOf: Paths.backups.appending(path: last))) == data { return }
+        let files = try fm.contentsOfDirectory(at: Paths.backups, includingPropertiesForKeys: [.contentModificationDateKey])
+        let original = files.first { $0.lastPathComponent.hasPrefix("\(name) original.") }, first = original == nil
+        // Not by name: that has the local time, which goes back when clocks change or the Mac travels west.
+        let dated = files.filter { $0.lastPathComponent.hasPrefix(name + " 2") }
+            .map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast) }
+            .sorted { $0.1 < $1.1 }.map(\.0)
+        if let last = dated.last ?? original, (try? Data(contentsOf: last)) == data { return }
         let url = Paths.backups.appending(path: first ? "\(name) original.\(ext)" : "\(name) \(Date().formatted(stampFormat)).\(ext)")
         try data.write(to: url, options: .atomic)
         try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        for f in Set(names + [url.lastPathComponent]).filter({ $0.hasPrefix(name + " 2") }).sorted().dropLast(50) { try? fm.removeItem(at: Paths.backups.appending(path: f)) }
+        for f in dated.dropLast(first ? 50 : 49) { try? fm.removeItem(at: f) }
     }
 
     // MARK: - Setup
