@@ -139,8 +139,14 @@ final class SyncController: ObservableObject {
             status = .waitingForChrome
         } catch {
             status = .problem(error.localizedDescription)
-            retrySoon(after: 15)
+            retrySoon(after: backOff(from: 15))
         }
+    }
+
+    /// Doubling up to an hour, so something that never works doesn't run all day.
+    private func backOff(from first: Double) -> Double {
+        defer { failures += 1 }
+        return min(first * pow(2, Double(failures)), 3600)
     }
 
     private func cycle(_ options: MergeOptions) async throws {
@@ -239,9 +245,7 @@ final class SyncController: ObservableObject {
             retrySoon(after: 1) // Chrome changed while this ran, so its ops waited. Look again, still "syncing".
         } else if let f = failed.first {
             status = .problem("\(failed.count == 1 ? "1 change" : "\(failed.count) changes") couldn't be made, and will be tried again: \(f.error ?? "unknown")")
-            // Doubling up to an hour, so something that never works doesn't run all day.
-            retrySoon(after: min(30 * pow(2, Double(failures)), 3600))
-            failures += 1
+            retrySoon(after: backOff(from: 30))
         } else {
             status = .upToDate
             failures = 0
