@@ -60,7 +60,10 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" > /dev/null
           security list-keychains -d user -s "$keychain" login.keychain-db
           rm "$signing/developer-id.p12"
-          security find-identity -v -p codesigning "$keychain" | grep 'Developer ID Application'
+          if ! security find-identity -v -p codesigning "$keychain" | grep 'Developer ID Application'; then
+            echo '::error::DEVELOPER_ID_P12 has no valid "Developer ID Application" certificate with its private key'
+            exit 1
+          fi
 
       - name: Archive and export
         run: |
