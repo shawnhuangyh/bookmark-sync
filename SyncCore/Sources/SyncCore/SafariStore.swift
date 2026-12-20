@@ -306,10 +306,14 @@ final class SafariLock {
 
     func release() { try? FileManager.default.removeItem(at: dir) }
 
-    /// Only when the owner is provably gone: same Mac, and no such process.
+    /// Only when the owner is provably gone: same Mac, and no such process. Or when it never said who it is:
+    /// it must have died right after making the folder, and nothing else would ever remove that.
     private static func isAbandoned(_ dir: URL) -> Bool {
-        guard let d = NSDictionary(contentsOf: dir.appending(path: "details.plist")),
-              let pid = d["LockFileProcessID"] as? Int, pid > 0, d["LockFileHostname"] as? String == ProcessInfo.processInfo.hostName else { return false }
+        guard let d = NSDictionary(contentsOf: dir.appending(path: "details.plist")) else {
+            let made = (try? FileManager.default.attributesOfItem(atPath: dir.path))?[.modificationDate] as? Date
+            return made.map { $0.timeIntervalSinceNow < -600 } ?? false
+        }
+        guard let pid = d["LockFileProcessID"] as? Int, pid > 0, d["LockFileHostname"] as? String == ProcessInfo.processInfo.hostName else { return false }
         return kill(pid_t(pid), 0) != 0 && errno == ESRCH
     }
 }

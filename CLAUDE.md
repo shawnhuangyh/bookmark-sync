@@ -88,7 +88,7 @@ Chrome ⇄ Extension/background.js ⇄ (native messaging stdio) ⇄ bookmark-syn
   - The cycle then records those ops as failed (Safari's half stays applied), stays "syncing", and syncs again after 1 s.
   - An extension too old to send a stamp just isn't checked.
 - **SafariStore.swift**: Safari has no API, so this edits `Bookmarks.plist` directly:
-  - It takes Safari's cooperative lock (a `Library/Safari/lock` directory) and checks a SHA-256 fingerprint from the snapshot. A mismatch throws `changedUnderneath`, and `SyncController` retries up to 4 times.
+  - It takes Safari's cooperative lock (a `Library/Safari/lock` directory), also when its owner is gone or hasn't said who it is for 10 minutes, and checks a SHA-256 fingerprint from the snapshot. A mismatch throws `changedUnderneath`, and `SyncController` retries up to 4 times.
   - It refuses to write while CloudKit migration is incomplete (`CloudKitMigrationState != 3`).
   - It doesn't save when every op failed: a new mtime would trigger another sync.
   - It backs up the file, re-parses its own output before saving, and replaces the file atomically.

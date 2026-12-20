@@ -177,7 +177,10 @@ final class SyncTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: lock.path), "lock must be released on failure")
         try FileManager.default.createDirectory(at: lock, withIntermediateDirectories: false)
         XCTAssertThrowsError(try s.edit([op])) { XCTAssertEqual($0 as? SafariError, .busy) }
-        try FileManager.default.removeItem(at: lock)
+        // Its owner died before it could say who it is. Not even a restart would remove it.
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: lock.path)
+        XCTAssertEqual(try s.edit([op]).map(\.ok), [true])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: lock.path))
         XCTAssertThrowsError(try Fixture.make(state: 1).edit([op])) { XCTAssertEqual($0 as? SafariError, .migrating) }
         try Data("junk".utf8).write(to: s.url)
         XCTAssertThrowsError(try s.snapshot())
