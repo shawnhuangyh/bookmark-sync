@@ -255,11 +255,13 @@ public enum Merger {
         }
         var chromeID: [String: String] = [:]
         for (id, pair) in pairOf[1] { chromeID[pair] = id }
-        var queue = RootRef.all.map { ($0, $0) }, next = 0
+        // Goes through all of Safari's folders, top-down: one that Chrome has too can be inside one it doesn't.
+        var queue = RootRef.all, next = 0
         while next < queue.count {
-            let (a, b) = queue[next]
+            let a = queue[next]
             next += 1
             for exact in [true, false] {
+                guard let b = pairOf[0][a].flatMap({ chromeID[$0] }) else { break }
                 var free: [Key: ArraySlice<String>] = [:]
                 for y in trees[1].children[b] ?? [] where pairOf[1][y] == nil { free[key(1, y, exact: exact), default: []].append(y) }
                 if free.isEmpty { break }
@@ -269,9 +271,7 @@ public enum Merger {
                     chromeID[pairOf[0][x]!] = y
                 }
             }
-            for x in trees[0].children[a] ?? [] where trees[0].nodes[x]!.kind == .folder {
-                if let pair = pairOf[0][x], let y = chromeID[pair], trees[1].nodes[y] != nil { queue.append((x, y)) }
-            }
+            queue += (trees[0].children[a] ?? []).filter { trees[0].nodes[$0]!.kind == .folder }
         }
 
         // First run only: the same page filed in different folders is one bookmark, not two.

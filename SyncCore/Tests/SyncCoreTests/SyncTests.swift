@@ -91,6 +91,20 @@ final class SyncTests: XCTestCase {
         XCTAssertTrue(try w.sync().isEmpty)
     }
 
+    /// The same bookmark added in both browsers to a folder that one of them has moved into a new one.
+    func testSameAdditionInAFolderMovedIntoANewOneIsNotDuplicated() throws {
+        for side in Side.allCases {
+            let w = try world()
+            let move = { (id: (String) -> String) in [Op(verb: .create, ref: "new:n", kind: .folder, parent: RootRef.other, title: "Outer"), Op(verb: .move, ref: id("Dev"), kind: .folder, parent: "new:n")] }
+            let add = { (id: (String) -> String) in [Op(verb: .create, ref: "new:z", kind: .bookmark, parent: id("Dev"), title: "Z", url: "https://z.example/")] }
+            try w.safari.edit((side == .safari ? move(w.safariID) : []) + add(w.safariID))
+            _ = w.chrome.apply((side == .chrome ? move(w.chromeID) : []) + add(w.chromeID))
+            try w.sync()
+            XCTAssertEqual(w.s.filter { $0.contains("Z|") }.count, 1, "moved in \(side.name)")
+            XCTAssertEqual(w.s, w.c)
+        }
+    }
+
     func testFirstSyncModes() throws {
         for mode in FirstSync.allCases {
             let w = World(try Fixture.make(bar: [Fixture.leaf("A", "https://a.example/"), Fixture.leaf("B", "https://b.example/")]))
