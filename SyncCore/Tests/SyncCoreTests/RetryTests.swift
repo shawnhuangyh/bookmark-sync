@@ -31,6 +31,21 @@ final class RetryTests: XCTestCase {
         XCTAssertTrue(try w.sync().isEmpty)
     }
 
+    /// Reordered in both, so Safari wins, but Chrome doesn't hear of it. Then Safari goes back to the order
+    /// both had before. That is still the latest choice, although it's nothing new to the baseline.
+    func testGoingBackToTheOldOrderAfterAFailedRunWins() throws {
+        let w = try world()
+        try w.safari.edit([Op(verb: .move, ref: w.safariID("B"), kind: .bookmark, parent: RootRef.bar)])
+        let c = w.chromeID("C")
+        w.chrome.detach(c); w.chrome.place(c, RootRef.bar, after: nil)
+        try sync(w, chromeDoes: 0)
+        XCTAssertEqual(titles(try w.safari.snapshot().tree, RootRef.bar), ["B", "A", "C"])
+        try w.safari.edit([Op(verb: .move, ref: w.safariID("A"), kind: .bookmark, parent: RootRef.bar)])
+        try w.sync()
+        XCTAssertEqual(titles(try w.safari.snapshot().tree, RootRef.bar), ["A", "B", "C"])
+        XCTAssertEqual(w.s, w.c)
+    }
+
     func testReorderInChromeMadeDuringAFailedRunWins() throws {
         let w = try world()
         try w.safari.edit([create("D", in: RootRef.bar, after: w.safariID("C"))])
@@ -114,6 +129,47 @@ final class RetryTests: XCTestCase {
         _ = w.chrome.apply([Op(verb: .move, ref: w.chromeID("B"), kind: .bookmark, parent: RootRef.other)])
         try w.sync()
         XCTAssertEqual(w.s.filter { $0.contains("https://b.example/") }.count, 1)
+        XCTAssertEqual(w.s, w.c)
+    }
+
+    /// Moved in Chrome and renamed in Safari. Chrome fails to rename it, but the move did reach Safari. So
+    /// when it's deleted there, that isn't a move in Chrome that beats the deletion.
+    func testDeletionAfterAFailedRunIsNotUndoneByAChangeThatWasSynced() throws {
+        let w = World(try Fixture.make(bar: [Fixture.leaf("A", "https://a.example/"), Fixture.list("Dev", [Fixture.leaf("Git", "https://git.example/")])]))
+        try w.sync(.init(firstSync: .merge))
+        _ = w.chrome.apply([Op(verb: .move, ref: w.chromeID("Git"), kind: .bookmark, parent: RootRef.bar)])
+        try w.safari.edit([Op(verb: .update, ref: w.safariID("Git"), kind: .bookmark, title: "Git2", url: "https://git.example/")])
+        try sync(w, chromeDoes: 0)
+        XCTAssertEqual(titles(try w.safari.snapshot().tree, RootRef.bar), ["Git2", "A", "Dev"])
+        try w.safari.edit([Op(verb: .delete, ref: w.safariID("Git2"), kind: .bookmark)])
+        try w.sync()
+        XCTAssertEqual(w.s, ["root:bar", "  A|https://a.example/", "  Dev|folder", "root:other"])
+        XCTAssertEqual(w.s, w.c)
+    }
+
+    /// A new folder from Chrome reached Safari, and only Chrome's own reordering of it failed.
+    func testDeletionFromANewFolderSurvivesAFailedRun() throws {
+        let w = try world(["A", "B", "C", "D"])
+        _ = w.chrome.apply([Op(verb: .create, ref: "new:F", kind: .folder, parent: RootRef.bar, after: w.chromeID("A"), title: "F"), create("K", in: "new:F")])
+        try w.safari.edit([Op(verb: .move, ref: w.safariID("A"), kind: .bookmark, parent: RootRef.bar, after: w.safariID("D"))])
+        try sync(w, chromeDoes: 0)
+        XCTAssertEqual(titles(try w.safari.snapshot().tree, RootRef.bar), ["B", "C", "D", "A", "F"])
+        try w.safari.edit([Op(verb: .delete, ref: w.safariID("K"), kind: .bookmark)])
+        try w.sync()
+        XCTAssertFalse((w.s + w.c).contains { $0.contains("K|https") })
+        XCTAssertEqual(w.s, w.c)
+    }
+
+    /// Chrome has a new ID for a folder that was deleted in Safari, and moves it before the retry.
+    func testDeletionOfAReissuedFolderSurvivesAFailedRun() throws {
+        let w = World(try Fixture.make(bar: [Fixture.leaf("A", "https://a.example/"), Fixture.list("F")]))
+        try w.sync(.init(firstSync: .merge))
+        _ = w.chrome.apply([Op(verb: .delete, ref: w.chromeID("F"), kind: .folder), Op(verb: .create, ref: "new:F", kind: .folder, parent: RootRef.bar, after: w.chromeID("A"), title: "F")])
+        try w.safari.edit([Op(verb: .delete, ref: w.safariID("F"), kind: .folder)])
+        try sync(w, chromeDoes: 0)
+        _ = w.chrome.apply([Op(verb: .move, ref: w.chromeID("F"), kind: .folder, parent: RootRef.other)])
+        try w.sync()
+        XCTAssertFalse((w.s + w.c).contains { $0.contains("F|folder") })
         XCTAssertEqual(w.s, w.c)
     }
 

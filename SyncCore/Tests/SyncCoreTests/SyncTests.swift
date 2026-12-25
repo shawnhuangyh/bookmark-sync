@@ -302,10 +302,36 @@ final class SyncTests: XCTestCase {
         }
     }
 
-    func testFuzzConvergence() throws {
-        // `FUZZ_FROM` starts at a later seed, so a long run can be split over several processes.
+    /// `FUZZ_FROM` starts at a later seed, so a long run can be split over several processes.
+    private var seeds: Range<Int> {
         let env = ProcessInfo.processInfo.environment, from = Int(env["FUZZ_FROM"] ?? "") ?? 0
-        for seed in from..<(from + (Int(env["FUZZ_SEEDS"] ?? "") ?? 150)) {
+        return from..<(from + (Int(env["FUZZ_SEEDS"] ?? "") ?? 150))
+    }
+
+    /// Chrome drops out of a run, and then Safari is edited before the retry. Safari already held the merged
+    /// result, so Chrome must become exactly Safari: nothing deleted there may come back.
+    func testFuzzSafariEditsBeforeTheRetry() throws {
+        for seed in seeds {
+            var g = RNG(s: UInt64(seed))
+            let w = World(try Fixture.make())
+            defer { try? FileManager.default.removeItem(at: w.safari.url.deletingLastPathComponent()) }
+            func safariEdit(_ n: Int) throws { try randomEdits(try w.safari.snapshot().tree, &g, count: n, refusable: false) { try w.safari.edit($0); return try w.safari.snapshot().tree } }
+            try safariEdit(12); randomEdits(w.chrome.tree, &g, count: 12, refusable: false) { _ = w.chrome.apply($0); return w.chrome.tree }
+            for round in 0..<6 {
+                w.chrome.failAfter = Int.random(in: 0..<6, using: &g)
+                try w.sync(round == 0 ? .init(firstSync: FirstSync.allCases[seed % 3]) : .init())
+                w.chrome.failAfter = .max
+                try safariEdit(3)
+                let want = w.s
+                try w.sync()
+                if w.s != want || w.c != want { return XCTFail("seed \(seed) round \(round)\nwant \(want)\nSafari \(w.s)\nChrome \(w.c)") }
+                try safariEdit(4); randomEdits(w.chrome.tree, &g, count: 4, refusable: false) { _ = w.chrome.apply($0); return w.chrome.tree }
+            }
+        }
+    }
+
+    func testFuzzConvergence() throws {
+        for seed in seeds {
             var g = RNG(s: UInt64(seed))
             // With URLs Chrome refuses, a folder deleted in Chrome legitimately returns if it still
             // holds a Safari-only bookmark, so those seeds check convergence but not exact mirroring.

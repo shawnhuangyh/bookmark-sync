@@ -23,7 +23,6 @@ public struct MergePlan: Sendable {
         var nodes: [FlatNode?]
         var want: [SideInfo]     // `id` unused here
         var include: [Bool]
-        var base: Entry?
     }
     public internal(set) var ops: [[Op]] = [[], []]
     /// For each op, the pair it belongs to.
@@ -32,8 +31,8 @@ public struct MergePlan: Sendable {
     var pairOf: [[String: String]] = [[:], [:]]
     var targets: [String: Target] = [:]
     var order: [String: [String]] = [:]
-    /// The baseline's order, for folders whose reordering fails.
-    var baseOrder: [String: [String]] = [:]
+    /// The order each browser had before the run, for folders whose reordering fails.
+    var oldOrder: [[String: [String]]] = [[:], [:]]
     /// Pairs being deleted, with the baseline entry to keep if that fails.
     var dropped: [String: Entry] = [:]
 
@@ -103,20 +102,21 @@ public enum Merger {
         // 2. What should each surviving pair look like on each side?
         var plan = MergePlan()
         plan.pairOf = pairOf
-        plan.baseOrder = base.order
         for pair in keep {
             let n = nodes[pair]!, e = base.entries[pair]
             let t = resolve(n[0]?.title, n[1]?.title, e?.sides[0]?.title, e?.sides[1]?.title, known: e?.sides[0] != nil && e?.sides[1] != nil, pref: pref, same: ==)
             let u = resolve(n[0]?.url, n[1]?.url, e?.sides[0]?.url, e?.sides[1]?.url, known: e?.sides[0] != nil && e?.sides[1] != nil, pref: pref) { urlKey($0) == urlKey($1) }
             plan.targets[pair] = .init(kind: (n[0] ?? n[1])!.kind, parent: parent[pair]!, nodes: n,
                                        want: [SideInfo(id: "", title: t.0 ?? "", url: u.0), SideInfo(id: "", title: t.1 ?? "", url: u.1)],
-                                       include: include[pair]!, base: e)
+                                       include: include[pair]!)
         }
         for (pair, n) in nodes where !keep.contains(pair) {
             // Without an entry, this is something the user's first sync replaces. If deleting it fails, it
             // must look deleted from the other browser next time, not newly added to this one.
             let left = (n[0] ?? n[1])!
-            plan.dropped[pair] = base.entries[pair] ?? Entry(kind: left.kind, parent: parent[pair]!, sides: n.map { SideInfo(id: $0?.id ?? "", title: left.title, url: left.url) })
+            var e = base.entries[pair] ?? Entry(kind: left.kind, parent: parent[pair]!, sides: n.map { SideInfo(id: $0?.id ?? "", title: left.title, url: left.url) })
+            for s in 0...1 { if let n = n[s] { e.sides[s]?.id = n.id } } // Matched by content, it has a new one.
+            plan.dropped[pair] = e
         }
 
         // 3. Sibling order.
@@ -126,6 +126,7 @@ public enum Merger {
         for s in 0...1 { for (id, pair) in pairOf[s] { idOf[s][pair] = id } }
         for (p, set) in members {
             let lists = (0...1).map { s in (idOf[s][p].flatMap { trees[s].children[$0] } ?? []).map { pairOf[s][$0]! }.filter(set.contains) }
+            for s in 0...1 { plan.oldOrder[s][p] = lists[s] }
             plan.order[p] = mergeOrder(lists, base: base.order[p] ?? [], all: set, pref: pref)
         }
 
@@ -139,28 +140,32 @@ public enum Merger {
         var out = Baseline()
         out.chromeInstance = chromeInstance
         out.order = plan.order
-        var failed: [String: Int] = [:] // The side it failed on.
-        var uncreated = Set<String>()
+        // What each browser still has to do, by the kind of operation that failed there.
+        var unmoved: [Set<String>] = [[], []], unedited: [Set<String>] = [[], []]
+        var undeleted = Set<String>(), uncreated = Set<String>()
         var refused: [String: Int] = [:]
-        var created: [[String: OpResult]] = [[:], [:]]
-        var updated: [[String: OpResult]] = [[:], [:]]
+        /// What each browser stored for the items it created or updated.
+        var stored: [[String: OpResult]] = [[:], [:]]
         for s in 0...1 {
             for (i, op) in plan.ops[s].enumerated() {
                 let pair = plan.opPairs[s][i]
                 let r = i < results[s].count ? results[s][i] : .failed("not attempted")
-                if r.ok {
-                    if op.verb == .create { created[s][pair] = r }
-                    if op.verb == .update { updated[s][pair] = r }
-                } else if op.verb == .create {
-                    if op.kind == .bookmark, r.permanent == true { refused[pair] = s } else { uncreated.insert(pair) }
-                } else if op.verb == .update, r.permanent == true {
-                    // This browser will never take the edit. Each side is recorded as it is, so they stay
-                    // different without a retry on every run.
-                } else {
-                    failed[pair] = s
+                switch op.verb {
+                case .create:
+                    if r.ok { stored[s][pair] = r } else if op.kind == .bookmark, r.permanent == true { refused[pair] = s } else { uncreated.insert(pair) }
+                case .update:
+                    // An edit this browser will never take isn't in `unedited`: each side is recorded as it is,
+                    // so they stay different without a retry on every run.
+                    if r.ok { stored[s][pair] = r } else if r.permanent != true { unedited[s].insert(pair) }
+                case .move:
+                    if r.ok { continue }
+                    unmoved[s].insert(pair)
                     // Had the new order been recorded, the browser that still has the old one would look
-                    // like the one that was just reordered, and win.
-                    if op.verb == .move, let t = plan.targets[pair], let n = t.nodes[s], plan.pairOf[s][n.parent] == t.parent { out.order[t.parent] = plan.baseOrder[t.parent] }
+                    // like the one that was just reordered, and win. So would it with the order of the last
+                    // baseline, if the user goes back to that one in the other browser.
+                    if let t = plan.targets[pair], let n = t.nodes[s], plan.pairOf[s][n.parent] == t.parent { out.order[t.parent] = plan.oldOrder[s][t.parent] }
+                case .delete:
+                    if !r.ok { undeleted.insert(pair) }
                 }
             }
         }
@@ -168,35 +173,27 @@ public enum Merger {
             // Still in one browser only. With no entry it counts as new there and is created next time;
             // with its old one it could count as deleted from the other.
             if uncreated.contains(pair) { continue }
-            if let s = failed[pair] {
-                if var b = t.base {
-                    // With the IDs of now. Those of then are gone if the item was matched by its content, or was
-                    // deleted in the other browser and has just been made again: the next run would add a copy.
-                    for x in 0...1 { if let n = t.nodes[x] { b.sides[x]?.id = n.id } }
-                    if let r = created[1 - s][pair], let id = r.id {
-                        b.sides[1 - s] = SideInfo(id: id, title: r.title ?? t.want[1 - s].title, url: r.url ?? t.want[1 - s].url)
-                    }
-                    out.entries[pair] = b
-                } else if let n = t.nodes[s], let o = t.nodes[1 - s] {
-                    // Matched for the first time in this run. What the failing browser still has becomes the
-                    // common ancestor, so the other one's version counts as the change.
-                    let ids = s == 0 ? [n.id, o.id] : [o.id, n.id]
-                    out.entries[pair] = Entry(kind: t.kind, parent: plan.pairOf[s][n.parent] ?? t.parent, sides: ids.map { SideInfo(id: $0, title: n.title, url: n.url) })
-                }
-                continue
-            }
-            let sides: [SideInfo?] = (0...1).map { s in
+            var parent = t.parent
+            var sides: [SideInfo?] = (0...1).map { s in
                 if refused[pair] == s || !t.include[s] { return nil }
-                if let r = created[s][pair], let id = r.id {
-                    return SideInfo(id: id, title: r.title ?? t.want[s].title, url: r.url ?? t.want[s].url)
-                }
-                guard let n = t.nodes[s] else { return nil }
-                if let r = updated[s][pair] { return SideInfo(id: n.id, title: r.title ?? t.want[s].title, url: r.url ?? t.want[s].url) }
-                return SideInfo(id: n.id, title: n.title, url: n.url)
+                guard let id = t.nodes[s]?.id ?? stored[s][pair]?.id else { return nil }
+                if let r = stored[s][pair] { return SideInfo(id: id, title: r.title ?? t.want[s].title, url: r.url ?? t.want[s].url) }
+                return t.nodes[s].map { SideInfo(id: id, title: $0.title, url: $0.url) }
             }
-            out.entries[pair] = Entry(kind: t.kind, parent: t.parent, sides: sides)
+            // Where a browser didn't follow the other, what it still has becomes the common ancestor, so the
+            // other one's version counts as the change. Only there: what did reach both is settled, and must
+            // not look like an edit or a move that beats a deletion made before the next run.
+            for s in 0...1 {
+                guard let n = t.nodes[s] else { continue }
+                if unmoved[s].contains(pair) { parent = plan.pairOf[s][n.parent] ?? parent }
+                if unedited[s].contains(pair) {
+                    if n.title != t.want[s].title { sides[1 - s]?.title = n.title }
+                    if n.url != t.want[s].url { sides[1 - s]?.url = n.url }
+                }
+            }
+            out.entries[pair] = Entry(kind: t.kind, parent: parent, sides: sides)
         }
-        for (pair, e) in plan.dropped where failed[pair] != nil { out.entries[pair] = e }
+        for pair in undeleted { out.entries[pair] = plan.dropped[pair] }
         return out
     }
 
