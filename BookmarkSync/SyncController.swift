@@ -33,6 +33,10 @@ final class SyncController: ObservableObject {
     @Published var paused = UserDefaults.standard.bool(forKey: "paused") {
         didSet { UserDefaults.standard.set(paused, forKey: "paused"); syncNow() }
     }
+    /// How many seconds Chrome must go without an edit before its changes sync. 0 doesn't wait.
+    @Published var quiet = UserDefaults.standard.object(forKey: "quiet") == nil ? 60 : max(0, UserDefaults.standard.integer(forKey: "quiet")) {
+        didSet { UserDefaults.standard.set(quiet, forKey: "quiet"); settle() }
+    }
 
     let history = HistoryStore()
     private let safari = SafariStore()
@@ -109,19 +113,24 @@ final class SyncController: ObservableObject {
         if stamp != safariStamp || status == .needsAccess { safariStamp = stamp; syncSoon(after: 1) }
     }
 
-    /// How long Chrome must go without an edit before its changes sync, and how long they wait at most.
-    private static let quiet: Duration = .seconds(60), patience: Duration = .seconds(600)
+    /// How long edits in Chrome wait at most, if they don't stop.
+    private static let patience: Duration = .seconds(600)
     /// When the edits in Chrome may sync.
-    private var settled: ContinuousClock.Instant? { edits.map { min($0.last + Self.quiet, $0.first + Self.patience) } }
+    private var settled: ContinuousClock.Instant? { edits.map { min($0.last + .seconds(quiet), $0.first + Self.patience) } }
 
     /// Someone tidying up in Chrome makes one edit every few seconds. Synced one by one, each would open
     /// Safari for an upload of its own, and fill the history and the backups. So wait for the last one.
     private func chromeEdited() {
         let now = ContinuousClock.now
         // Nothing is written before the first sync, so its previews can follow along.
-        guard now >= echoUntil, isPaired else { return syncSoon(after: 0.3) }
+        guard now >= echoUntil, isPaired, quiet > 0 else { return syncSoon(after: 0.3) }
         edits = (edits?.first ?? now, now)
         if status == .upToDate { status = .collecting }
+        settle()
+    }
+
+    /// Syncs once the edits in Chrome have waited long enough.
+    private func settle() {
         settling?.cancel()
         settling = Task {
             guard let settled else { return }

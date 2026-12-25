@@ -39,6 +39,15 @@ struct SettingsView: View {
                     Label("Couldn't change Open at Login: \(error)", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                 }
             }
+            Section("Syncing") {
+                Picker(selection: $sync.quiet) {
+                    Text("Right Away").tag(0)
+                    ForEach([10, 30, 60, 120, 300], id: \.self) { Text("After \(StatusLook.time($0))").tag($0) }
+                } label: {
+                    Text("Sync Edits in Chrome")
+                    Text("Waits until there have been no edits for this long, so they sync together and Safari opens less often to upload them to iCloud. If the edits don't stop, they sync after 10 minutes.")
+                }
+            }
             Section("Updates") {
                 Toggle(isOn: $updates.automatic) {
                     Text("Update Automatically")

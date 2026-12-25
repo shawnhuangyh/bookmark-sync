@@ -29,7 +29,7 @@ struct StatusLook {
         case .upToDate:
             set(nil, "checkmark", .green, "Safari and Chrome match", Self.upToDateDetail(sync))
         case .collecting:
-            set(nil, "ellipsis", .blue, "Changes are waiting in Chrome", "They sync together after a minute without edits.")
+            set(nil, "ellipsis", .blue, "Changes are waiting in Chrome", "They sync together after \(Self.time(sync.quiet)) without edits.")
         case .paused:
             set("pause.circle", "pause.fill", .orange, "Syncing is paused", "Changes made now will sync when you resume.")
         case .waitingForChrome:
@@ -43,6 +43,12 @@ struct StatusLook {
         case .problem(let text):
             set("exclamationmark.triangle", "exclamationmark", .red, "Couldn't sync", text)
         }
+    }
+
+    /// "30 seconds", "1 minute"
+    static func time(_ seconds: Int) -> String {
+        let (n, unit) = seconds % 60 == 0 ? (seconds / 60, "minute") : (seconds, "second")
+        return "\(n) \(unit)\(n == 1 ? "" : "s")"
     }
 
     @MainActor private static func upToDateDetail(_ sync: SyncController) -> String {
