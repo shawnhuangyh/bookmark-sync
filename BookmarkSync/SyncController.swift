@@ -6,7 +6,7 @@ import SyncCore
 final class SyncController: ObservableObject {
     enum Status: Equatable {
         case starting, needsAccess, waitingForChrome, syncing, upToDate, paused
-        /// Chrome is being edited, and its changes wait until that stops.
+        /// Chrome is being edited, and its changes wait until that stops. Or until `rest`, if that is set.
         case collecting
         case needsFirstSync([FirstSync: Preview])
         /// `missing` are the bookmarks that disappeared from this browser and are still in the other.
@@ -28,6 +28,10 @@ final class SyncController: ObservableObject {
     @Published private(set) var counts: [Int?] = [nil, nil]
     /// Bookmarks each browser wouldn't take, so they are only in the other.
     @Published private(set) var refused = [0, 0]
+    /// Bookmarks that are in a browser twice, side by side, and only once in the other (`Merger.findTwins`).
+    @Published private(set) var copies = [0, 0]
+    /// No sync before then, unless the user asks. See `takeBreak`.
+    @Published private(set) var rest: Date?
     @Published private(set) var iCloud = ICloudUploader.State.off
     @Published private(set) var loginItemError: String?
     @Published var paused = UserDefaults.standard.bool(forKey: "paused") {
@@ -61,6 +65,8 @@ final class SyncController: ObservableObject {
     /// Until then, changes in Chrome are taken for what a sync wrote there.
     private var echoUntil = ContinuousClock.now
     private var failures = 0
+    /// When changes were synced lately, while there were second copies. See `takeBreak`.
+    private var busy: [ContinuousClock.Instant] = []
     private var safariStamp: Date?
     private var poll: Timer?
 
@@ -113,6 +119,16 @@ final class SyncController: ObservableObject {
         if stamp != safariStamp || status == .needsAccess { safariStamp = stamp; syncSoon(after: 1) }
     }
 
+    /// With this app on two Macs, each can go on answering what the other one did, as both sync before the
+    /// clouds have carried it over. So after many runs in a row, wait for a time the other Mac won't.
+    private func takeBreak() {
+        busy = busy.filter { $0.duration(to: .now) < .seconds(900) } + [.now]
+        guard busy.count >= 8 else { return }
+        let seconds = Double.random(in: 30...300)
+        rest = Date(timeIntervalSinceNow: seconds)
+        retrySoon(after: seconds)
+    }
+
     /// How long edits in Chrome wait at most, if they don't stop.
     private static let patience: Duration = .seconds(600)
     /// When the edits in Chrome may sync.
@@ -143,6 +159,7 @@ final class SyncController: ObservableObject {
     func syncNow(_ choice: MergeOptions? = nil) {
         settling?.cancel()
         edits = nil
+        busy = []
         Task { await sync(choice, asked: true) }
     }
 
@@ -213,11 +230,13 @@ final class SyncController: ObservableObject {
         guard let instance else { status = .waitingForChrome; return }
         // Checked here, as syncs for other reasons must wait too. One follows each upload, which rewrites
         // Safari's file, and it would take along half of what is being tidied up.
-        if waits, isPaired, let settled, settled > .now {
+        if let until = rest, !waits || until < .now { rest = nil }
+        if waits, isPaired, rest != nil || (settled ?? .now) > .now {
             switch status {
             case .needsApproval, .problem: break // Still true, and more useful to know.
             default: status = .collecting
             }
+            if let rest { retrySoon(after: rest.timeIntervalSinceNow) } // This run has cancelled the last one.
             return
         }
         edits = nil // Before reading: an edit made during the read may not be in it.
@@ -310,6 +329,7 @@ final class SyncController: ObservableObject {
         baseline = next
         approved = (0...1).map { s in zip(plan.ops[s], results[s]).filter { $0.verb == .delete && $0.kind == .bookmark && !$1.ok }.count }
         refused = (0...1).map { s in next.entries.values.lazy.filter { $0.sides[s] == nil }.count }
+        copies = plan.duplicates
         lastSync = Date()
         let failed = results.joined().filter { !$0.ok && $0.permanent != true }
         if chromeChanged {
@@ -320,6 +340,7 @@ final class SyncController: ObservableObject {
         } else {
             status = edits == nil ? .upToDate : .collecting
             failures = 0
+            if !plan.isEmpty, copies != [0, 0] { takeBreak() }
         }
     }
 

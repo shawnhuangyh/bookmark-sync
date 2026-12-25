@@ -27,8 +27,13 @@ public struct MergePlan: Sendable {
     public internal(set) var ops: [[Op]] = [[], []]
     /// For each op, the pair it belongs to.
     var opPairs: [[String]] = [[], []]
-    /// Each browser's IDs, mapped to pairs.
+    /// Each browser's IDs, mapped to pairs. A second copy has the pair of the item it looks like.
     var pairOf: [[String: String]] = [[:], [:]]
+    /// The second copies in each browser (see `Merger.findTwins`).
+    var twins: [Set<String>] = [[], []]
+    var copies: [[String: Copy]] = [[:], [:]]
+    /// How many bookmarks stay in each browser as a second copy, which the other one doesn't get.
+    public var duplicates: [Int] { (0...1).map { s in twins[s].lazy.filter { targets[pairOf[s][$0]!]?.kind == .bookmark }.count } }
     var targets: [String: Target] = [:]
     var order: [String: [String]] = [:]
     /// The order each browser had before the run, for folders whose reordering fails.
@@ -48,11 +53,16 @@ public enum Merger {
         let urlKey = URLKey()
         var pairOf = match(base: base, trees: trees, firstSync: options.firstSync != nil, urlKey: urlKey)
 
-        // Whatever is still unmatched exists in one browser only.
+        // Whatever is still unmatched exists in one browser only. The first sync copies or replaces all of it.
+        var twins: [Set<String>] = [[], []]
+        if options.firstSync == nil {
+            twins = findTwins(base: base, trees: trees, pairOf: &pairOf, urlKey: urlKey)
+            uncross(&pairOf, twins: twins, trees: trees, urlKey: urlKey)
+        }
         for s in 0...1 { for id in trees[s].nodes.keys where pairOf[s][id] == nil { pairOf[s][id] = UUID().uuidString } }
 
         var nodes: [String: [FlatNode?]] = [:]
-        for s in 0...1 { for (id, n) in trees[s].nodes { nodes[pairOf[s][id]!, default: [nil, nil]][s] = n } }
+        for s in 0...1 { for (id, n) in trees[s].nodes where !twins[s].contains(id) { nodes[pairOf[s][id]!, default: [nil, nil]][s] = n } }
 
         // 1. Where does each pair live, and does it survive?
         var parent: [String: String] = [:]
@@ -102,6 +112,13 @@ public enum Merger {
         // 2. What should each surviving pair look like on each side?
         var plan = MergePlan()
         plan.pairOf = pairOf
+        plan.twins = twins
+        for s in 0...1 {
+            for id in twins[s] {
+                let n = trees[s].nodes[id]!
+                plan.copies[s][id] = Copy(pair: pairOf[s][id]!, parent: pairOf[s][n.parent]!, title: n.title, url: n.url)
+            }
+        }
         for pair in keep {
             let n = nodes[pair]!, e = base.entries[pair]
             let t = resolve(n[0]?.title, n[1]?.title, e?.sides[0]?.title, e?.sides[1]?.title, known: e?.sides[0] != nil && e?.sides[1] != nil, pref: pref, same: ==)
@@ -123,9 +140,9 @@ public enum Merger {
         var members: [String: Set<String>] = [:]
         for pair in keep { members[parent[pair]!, default: []].insert(pair) }
         var idOf: [[String: String]] = [[:], [:]]
-        for s in 0...1 { for (id, pair) in pairOf[s] { idOf[s][pair] = id } }
+        for s in 0...1 { for (id, pair) in pairOf[s] where !twins[s].contains(id) { idOf[s][pair] = id } }
         for (p, set) in members {
-            let lists = (0...1).map { s in (idOf[s][p].flatMap { trees[s].children[$0] } ?? []).map { pairOf[s][$0]! }.filter(set.contains) }
+            let lists = (0...1).map { s in (idOf[s][p].flatMap { trees[s].children[$0] } ?? []).filter { !twins[s].contains($0) }.map { pairOf[s][$0]! }.filter(set.contains) }
             for s in 0...1 { plan.oldOrder[s][p] = lists[s] }
             plan.order[p] = mergeOrder(lists, base: base.order[p] ?? [], all: set, pref: pref)
         }
@@ -146,10 +163,19 @@ public enum Merger {
         var refused: [String: Int] = [:]
         /// What each browser stored for the items it created or updated.
         var stored: [[String: OpResult]] = [[:], [:]]
+        var copies = plan.copies, deleted: [Set<String>] = [[], []]
         for s in 0...1 {
             for (i, op) in plan.ops[s].enumerated() {
                 let pair = plan.opPairs[s][i]
                 let r = i < results[s].count ? results[s][i] : .failed("not attempted")
+                if copies[s][op.ref] != nil {
+                    // What became of a second copy says nothing about the item itself.
+                    if op.verb == .delete, !r.ok { undeleted.insert(pair) }
+                    if op.verb == .update, r.ok { copies[s][op.ref]!.title = r.title ?? op.title ?? ""; copies[s][op.ref]!.url = r.url ?? op.url }
+                    // Deleted, or it can't follow: then it's an item of its own from now on.
+                    if op.verb == .delete ? r.ok : r.permanent == true { copies[s][op.ref] = nil }
+                    continue
+                }
                 switch op.verb {
                 case .create:
                     if r.ok { stored[s][pair] = r } else if op.kind == .bookmark, r.permanent == true { refused[pair] = s } else { uncreated.insert(pair) }
@@ -165,7 +191,7 @@ public enum Merger {
                     // baseline, if the user goes back to that one in the other browser.
                     if let t = plan.targets[pair], let n = t.nodes[s], plan.pairOf[s][n.parent] == t.parent { out.order[t.parent] = plan.oldOrder[s][t.parent] }
                 case .delete:
-                    if !r.ok { undeleted.insert(pair) }
+                    if r.ok { deleted[s].insert(pair) } else { undeleted.insert(pair) }
                 }
             }
         }
@@ -194,6 +220,17 @@ public enum Merger {
             out.entries[pair] = Entry(kind: t.kind, parent: parent, sides: sides)
         }
         for pair in undeleted { out.entries[pair] = plan.dropped[pair] }
+        for s in 0...1 {
+            // Where only a copy is left of something to be deleted, that is the item now.
+            for (id, c) in copies[s] where undeleted.contains(c.pair) && deleted[s].remove(c.pair) != nil {
+                out.entries[c.pair]!.sides[s] = SideInfo(id: id, title: c.title, url: c.url)
+                out.entries[c.pair]!.parent = c.parent
+                copies[s][id] = nil
+            }
+            copies[s] = copies[s].filter { out.entries[$1.pair] != nil }
+        }
+        if copies.contains(where: { !$0.isEmpty }) { out.copies = copies }
+        if !uncreated.isEmpty { out.uncopied = (0...1).map { s in Set(uncreated.compactMap { plan.targets[$0]?.nodes[s]?.id }) } }
         return out
     }
 
@@ -214,31 +251,46 @@ public enum Merger {
             for (pair, e) in base.entries {
                 if let i = e.sides[s], let n = trees[s].nodes[i.id], n.kind == e.kind { pairOf[s][i.id] = pair }
             }
+            guard trees[s].nodes.keys.contains(where: { pairOf[s][$0] == nil }) else { continue }
             // A browser can re-download everything with new IDs. Recognise those by content so it
-            // isn't mistaken for "all deleted, and all added again". Each item takes the first unbound
-            // pair with the same content in its old folder, in the old order.
-            let bound = Set(pairOf[s].values)
-            var missing: [String: [String]] = [:]
-            for (pair, e) in base.entries where e.sides[s] != nil && !bound.contains(pair) { missing[e.parent, default: []].append(pair) }
-            var unclaimed: [Key: ArraySlice<String>] = [:]
-            for (p, list) in missing {
+            // isn't mistaken for "all deleted, and all added again". Each item takes the first
+            // pair with the same content in its old folder, in the old order, whose own item is gone. Or was
+            // changed: what still is as it was goes on as that pair, and the changed one is new next to it.
+            func look(_ parent: String?, _ n: FlatNode) -> Key { Key(parent: parent, kind: n.kind, title: n.title, url: n.url) }
+            var old: [Key: ArraySlice<String>] = [:], inside: [String: [String]] = [:]
+            for (pair, e) in base.entries where e.sides[s] != nil { inside[e.parent, default: []].append(pair) }
+            for (p, list) in inside {
                 let pos = Dictionary((base.order[p] ?? []).enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
                 for pair in list.sorted(by: { (pos[$0] ?? .max, $0) < (pos[$1] ?? .max, $1) }) {
                     let e = base.entries[pair]!, was = e.sides[s]!
-                    unclaimed[Key(parent: p, kind: e.kind, title: was.title, url: was.url), default: []].append(pair)
+                    old[Key(parent: p, kind: e.kind, title: was.title, url: was.url), default: []].append(pair)
                 }
             }
-            guard !unclaimed.isEmpty else { continue }
+            var idOf: [String: String] = [:]
+            for (id, pair) in pairOf[s] { idOf[pair] = id }
             var queue = RootRef.all, next = 0
             while next < queue.count {
                 let p = queue[next]
                 next += 1
                 for id in trees[s].children[p] ?? [] {
                     let n = trees[s].nodes[id]!
-                    if pairOf[s][id] == nil, let pp = pairOf[s][p], let hit = unclaimed[Key(parent: pp, kind: n.kind, title: n.title, url: n.url)]?.popFirst() {
-                        pairOf[s][id] = hit
-                    }
                     if n.kind == .folder { queue.append(id) }
+                    guard pairOf[s][id] == nil, let pp = pairOf[s][p] else { continue }
+                    let k = look(pp, n)
+                    while let pair = old[k]?.popFirst() {
+                        if let own = idOf[pair] {
+                            let m = trees[s].nodes[own]!
+                            if m.permanent || look(pairOf[s][m.parent], m) == k { continue } // It's still there.
+                            // A new folder with the old name isn't the old folder, if that still has something
+                            // of what was in it and the new one doesn't.
+                            func still(_ id: String) -> Bool { pairOf[s][id].flatMap { base.entries[$0]?.parent } == pair }
+                            func again(_ id: String) -> Bool { old[look(pair, trees[s].nodes[id]!)] != nil }
+                            if n.kind == .folder, (trees[s].children[own] ?? []).contains(where: still), !(trees[s].children[id] ?? []).contains(where: again) { continue }
+                            pairOf[s][own] = nil
+                        }
+                        pairOf[s][id] = pair; idOf[pair] = id
+                        break
+                    }
                 }
             }
         }
@@ -283,6 +335,137 @@ public enum Merger {
             }
         }
         return pairOf
+    }
+
+    /// Items in one folder that look the same are paired in the order they have in each browser, and bookmarks
+    /// that look the same and have changed places keep their places. Any other way, two Macs may pair them
+    /// differently, and move them past each other forever.
+    private static func uncross(_ pairOf: inout [[String: String]], twins: [Set<String>], trees: [FlatTree], urlKey: URLKey) {
+        var chromeID: [String: String] = [:]
+        for (id, pair) in pairOf[1] where !twins[1].contains(id) { chromeID[pair] = id }
+        let place = Dictionary(uniqueKeysWithValues: walk(trees[1]).enumerated().map { ($1, $0) })
+        /// The key of a Safari item that looks the same in Chrome, and the item there.
+        func key(_ id: String) -> (Key, FlatNode)? {
+            guard !twins[0].contains(id), let other = pairOf[0][id].flatMap({ chromeID[$0] }), let a = trees[0].nodes[id], let b = trees[1].nodes[other],
+                  !a.permanent, !b.permanent, a.title == b.title, urlKey(a.url) == urlKey(b.url) else { return nil }
+            return (Key(parent: pairOf[0][a.parent], kind: a.kind, title: a.title, url: urlKey(a.url)), b)
+        }
+        // A level at a time, as pairing two folders differently changes what counts as the same folder further in.
+        var level = RootRef.all
+        while !level.isEmpty {
+            level = level.flatMap { trees[0].children[$0] ?? [] }
+            var alike: [Key: [String]] = [:]
+            for id in level { if let (k, b) = key(id), pairOf[1][b.parent] == k.parent { alike[k, default: []].append(id) } }
+            for ids in alike.values where ids.count > 1 {
+                let pairs = ids.map { pairOf[0][$0]! }, others = pairs.map { chromeID[$0]! }.sorted { place[$0]! < place[$1]! }
+                for (pair, other) in zip(pairs, others) { pairOf[1][other] = pair; chromeID[pair] = other }
+            }
+        }
+        // Bookmarks that look the same, each in the folder that another of them has in Chrome, round to the first.
+        var moved: [Key: [(pair: String, from: String, to: String)]] = [:]
+        for id in walk(trees[0]) where trees[0].nodes[id]!.kind == .bookmark {
+            guard case (var k, let b)? = key(id), let from = k.parent, let to = pairOf[1][b.parent], from != to else { continue }
+            k.parent = nil
+            moved[k, default: []].append((pairOf[0][id]!, from, to))
+        }
+        for list in moved.values where list.count > 1 {
+            var left = Dictionary(grouping: list, by: \.from), path: [(pair: String, from: String, to: String)] = []
+            for start in list {
+                if let first = left[start.from]?.popLast() { path = [first] }
+                while let last = path.last {
+                    if let i = path.lastIndex(where: { $0.from == last.to }) {
+                        let round = path[i...].map(\.pair), theirs = round.map { chromeID[$0]! }
+                        for (n, pair) in round.enumerated() {
+                            let other = theirs[(n + round.count - 1) % round.count]
+                            pairOf[1][other] = pair; chromeID[pair] = other
+                        }
+                        path.removeSubrange(i...)
+                    } else if let more = left[last.to]?.popLast() { path.append(more) } else { path.removeLast() }
+                }
+            }
+        }
+    }
+
+    /// Second copies: items new in one browser that look exactly like one next to them. On a second Mac this
+    /// app makes the same copies as here, and iCloud and Chrome Sync bring them over. Copied to the other
+    /// browser they would be new to that Mac in turn, and so on without end. So a second copy isn't copied,
+    /// but follows the item it looks like: edited, moved and deleted with it, or what is deleted in the other
+    /// browser would come back. It's never deleted for being a copy: both Macs would, each the other's.
+    ///
+    /// A folder is a copy by its name alone. What is in it counts as being in the other one, and stays where it
+    /// is: each Mac takes its own folder for the original, and would move things there.
+    private static func findTwins(base: Baseline, trees: [FlatTree], pairOf: inout [[String: String]], urlKey: URLKey) -> [Set<String>] {
+        var twins: [Set<String>] = [[], []]
+        guard (0...1).contains(where: { s in trees[s].nodes.keys.contains { pairOf[s][$0] == nil } }) else { return twins }
+        /// The item itself for each pair, as opposed to its copies.
+        var here: [[String: String]] = [[:], [:]]
+        for s in 0...1 { for (id, pair) in pairOf[s] { here[s][pair] = id } }
+        // How the items that a copy could be of look in each browser.
+        var known: [[Key: String]] = [[:], [:]]
+        func key(_ s: Int, _ id: String) -> Key? {
+            let n = trees[s].nodes[id]!
+            return pairOf[s][n.parent].map { Key(parent: $0, kind: n.kind, title: n.title, url: urlKey(n.url)) }
+        }
+        func note(_ s: Int, _ id: String) {
+            guard let pair = pairOf[s][id], let k = key(s, id) else { return }
+            known[s][k, default: pair] = pair
+            // Changed here, the other browser is to follow, and its copies may have done so already. But what
+            // looks the way it still does there, after a change on its own side, is a new item in its place.
+            let n = trees[s].nodes[id]!, was = base.entries[pair]
+            if was?.parent != k.parent || was?.sides[s]?.title != n.title || was?.sides[s]?.url != n.url { known[1 - s][k, default: pair] = pair }
+        }
+        /// What this is a copy of since an earlier run, unless one of the two was changed here since then.
+        func recorded(_ s: Int, _ id: String) -> String? {
+            guard let c = base.copies?[s][id], let e = base.entries[c.pair]?.sides[s], let first = here[s][c.pair] else { return nil }
+            let n = trees[s].nodes[id]!, m = trees[s].nodes[first]!
+            return n.title == c.title && n.url == c.url && pairOf[s][n.parent] == c.parent && m.title == e.title && m.url == e.url
+                && pairOf[s][m.parent] == base.entries[c.pair]!.parent ? c.pair : nil
+        }
+        func inside(_ s: Int, _ id: String, _ folder: String) -> Bool {
+            var up = trees[s].nodes[id]
+            while let n = up, n.id != folder { up = trees[s].nodes[n.parent] }
+            return up != nil
+        }
+        /// The folder that is at this place in the other browser, if here it was put into this new one of the
+        /// same name. Then this one is that folder, and the one in it is new.
+        func around(_ s: Int, _ id: String, _ k: Key) -> String? {
+            guard k.kind == .folder, let pair = known[1 - s][k], let first = here[s][pair], inside(s, first, id) else { return nil }
+            return pair
+        }
+        func assign(_ s: Int, _ id: String) {
+            let k = key(s, id)!
+            if !trees[s].nodes[id]!.permanent, base.uncopied?[s].contains(id) != true, let pair = known[s][k] ?? recorded(s, id) ?? around(s, id, k) {
+                pairOf[s][id] = pair
+                guard let first = here[s][pair] else {
+                    here[s][pair] = id // The item itself, such as one just added in both browsers.
+                    return
+                }
+                if !inside(s, first, id) { twins[s].insert(id); return }
+                // Moved into its own copy. That one is in its place now, and this one is new in there.
+                here[s][pair] = id
+                pairOf[s][first] = nil
+            } else {
+                let pair = UUID().uuidString
+                pairOf[s][id] = pair
+                here[s][pair] = id
+                note(s, id)
+            }
+        }
+        // Folders first, a level at a time, then what is in them: an item can be in one of the copies of its
+        // folder, and must be noted before anything that looks like it is taken for new.
+        let all = trees.map(walk)
+        for s in 0...1 { for id in all[s] where trees[s].nodes[id]!.kind == .folder { note(s, id) } }
+        for s in 0...1 {
+            var level = RootRef.all
+            while !level.isEmpty {
+                level = level.flatMap { trees[s].children[$0] ?? [] }.filter { trees[s].nodes[$0]!.kind == .folder }
+                for id in level { note(s, id) }
+                for id in level where pairOf[s][id] == nil { assign(s, id) }
+            }
+        }
+        for s in 0...1 { for id in all[s] { note(s, id) } }
+        for s in 0...1 { for id in all[s] where pairOf[s][id] == nil { assign(s, id) } }
+        return twins
     }
 
     static func walk(_ t: FlatTree) -> [String] {
@@ -369,6 +552,11 @@ public enum Merger {
             var prev: String?
             for pair in desired {
                 let t = plan.targets[pair]!, want = t.want[s]
+                if let n = t.nodes[s], n.parent != parentRef, pairOf[n.parent] == parentPair { // In this folder's second copy.
+                    if n.title != want.title || n.url != want.url { emit(Op(verb: .update, ref: n.id, kind: t.kind, title: want.title, url: want.url), pair) }
+                    if t.kind == .folder { queue.append((pair, n.id)) }
+                    continue
+                }
                 let ref: String
                 if let n = t.nodes[s] {
                     ref = n.id
@@ -383,6 +571,17 @@ public enum Merger {
                 if t.kind == .folder { queue.append((pair, ref)) }
                 prev = ref
             }
+        }
+        // Second copies go along with the item they look like, which is in place by now.
+        for id in plan.twins[s].isEmpty ? [] : walk(tree) where plan.twins[s].contains(id) {
+            let pair = pairOf[id]!, n = tree.nodes[id]!
+            guard let t = plan.targets[pair] else { continue }
+            if pairOf[n.parent] != t.parent {
+                let folder = RootRef.all.contains(t.parent) ? t.parent : plan.targets[t.parent]!.nodes[s]?.id ?? "new:" + t.parent
+                emit(Op(verb: .move, ref: id, kind: n.kind, parent: folder, after: t.nodes[s]?.id), pair)
+            }
+            let want = t.want[s]
+            if n.title != want.title || normalizedURL(n.url) != normalizedURL(want.url) { emit(Op(verb: .update, ref: id, kind: n.kind, title: want.title, url: want.url), pair) }
         }
         // Deepest first. Folders are only ever removed once empty.
         for id in doomed.reversed() where tree.nodes[id]!.kind == .folder && !tree.nodes[id]!.permanent {

@@ -140,6 +140,40 @@ final class SyncTests: XCTestCase {
         XCTAssertTrue(try w.sync().isEmpty)
     }
 
+    /// What looks like a second copy, but takes the place of something that was changed, is new.
+    func testNewBookmarkThatLooksLikeOneBeforeItsEditIsCopied() throws {
+        let w = World(try Fixture.make(bar: [Fixture.leaf("A", "https://a.example/")]))
+        try w.sync(.init(firstSync: .merge))
+        let a = w.chromeID("A")
+        _ = w.chrome.apply([Op(verb: .update, ref: a, kind: .bookmark, title: "Z", url: "https://z.example/"),
+                            Op(verb: .create, ref: "new:x", kind: .bookmark, parent: RootRef.bar, after: a, title: "A", url: "https://a.example/")])
+        let want = w.c
+        try w.sync()
+        XCTAssertEqual(w.s, want)
+        XCTAssertEqual(w.c, want)
+        XCTAssertTrue(try w.sync().isEmpty)
+    }
+
+    /// Deleting either of two folders that look the same leaves the other one, with everything in it.
+    func testDeletingOneOfTwoFoldersThatLookTheSame() throws {
+        for which in 0...1 {
+            let w = World(try Fixture.make(bar: []))
+            func add() -> String {
+                let r = w.chrome.apply([Op(verb: .create, ref: "new:f", kind: .folder, parent: RootRef.bar, title: "F"),
+                                        Op(verb: .create, ref: "new:a", kind: .bookmark, parent: "new:f", title: "A", url: "https://a.example/")])
+                return r[0].id!
+            }
+            let first = add()
+            try w.sync(.init(firstSync: .merge))
+            let want = w.c, folder = [first, add()][which]
+            XCTAssertTrue(try w.sync().isEmpty)
+            _ = w.chrome.apply([Op(verb: .delete, ref: w.chrome.tree.children[folder]![0], kind: .bookmark), Op(verb: .delete, ref: folder, kind: .folder)])
+            XCTAssertTrue(try w.sync().isEmpty)
+            XCTAssertEqual(w.s, want)
+            XCTAssertEqual(w.c, want)
+        }
+    }
+
     func testRefusedURLStaysInSafari() throws {
         let w = try world()
         try w.safari.edit([Op(verb: .create, ref: "new:b", kind: .bookmark, parent: RootRef.bar, title: "Odd", url: "bad:thing")])
@@ -253,7 +287,7 @@ final class SyncTests: XCTestCase {
 
     // MARK: - Fuzz
 
-    func randomEdits(_ t: FlatTree, _ g: inout RNG, count: Int, refusable: Bool, menu: Bool = false, run: ([Op]) throws -> FlatTree) rethrows {
+    func randomEdits(_ t: FlatTree, _ g: inout RNG, count: Int, refusable: Bool, menu: Bool = false, alike: Bool = false, run: ([Op]) throws -> FlatTree) rethrows {
         var t = t
         for _ in 0..<count {
             let ids = t.nodes.keys.filter { !t.nodes[$0]!.permanent }.sorted()
@@ -261,12 +295,14 @@ final class SyncTests: XCTestCase {
             let p = folders.randomElement(using: &g)!, after = ([nil] + (t.children[p] ?? []).map { $0 as String? }).randomElement(using: &g)!
             let n = Int.random(in: 0..<40, using: &g)
             let pick = ids.randomElement(using: &g)
+            /// Nothing in the folder looks like this already, unless `alike`.
+            func free(_ title: String, in folder: String) -> Bool { alike || !t.children[folder]!.contains { t.nodes[$0]!.title == title } }
             switch Int.random(in: 0..<10, using: &g) {
-            case 0..<3: t = try run([Op(verb: .create, ref: "new:q", kind: .bookmark, parent: p, after: after, title: "b\(n)", url: refusable && n < 3 ? "bad:x" : "https://s\(n).example")])
-            case 3: t = try run([Op(verb: .create, ref: "new:q", kind: .folder, parent: p, after: after, title: "f\(n % 6)")])
-            case 4, 5: if let x = pick { let k = t.nodes[x]!.kind; t = try run([Op(verb: .update, ref: x, kind: k, title: "e\(n)", url: k == .folder ? nil : "https://e\(n).example/")]) }
+            case 0..<3: if free("b\(n)", in: p) { t = try run([Op(verb: .create, ref: "new:q", kind: .bookmark, parent: p, after: after, title: "b\(n)", url: refusable && n < 3 ? "bad:x" : "https://s\(n).example")]) }
+            case 3: if free("f\(n % 6)", in: p) { t = try run([Op(verb: .create, ref: "new:q", kind: .folder, parent: p, after: after, title: "f\(n % 6)")]) }
+            case 4, 5: if let x = pick, free("e\(n)", in: t.nodes[x]!.parent) { let k = t.nodes[x]!.kind; t = try run([Op(verb: .update, ref: x, kind: k, title: "e\(n)", url: k == .folder ? nil : "https://e\(n).example/")]) }
             case 6, 7:
-                guard let x = pick, after != x else { continue }
+                guard let x = pick, after != x, t.nodes[x]!.parent == p || free(t.nodes[x]!.title, in: p) else { continue }
                 var up = p, bad = false
                 while let m = t.nodes[up] { if up == x { bad = true }; up = m.parent }
                 if !bad { t = try run([Op(verb: .move, ref: x, kind: t.nodes[x]!.kind, parent: p, after: after)]) }
@@ -297,7 +333,7 @@ final class SyncTests: XCTestCase {
                 var left = 4
                 while left > 0, try !w.sync().isEmpty { left -= 1 }
                 XCTAssertGreaterThan(left, 0, label + " doesn't settle")
-                XCTAssertEqual(links(w.s), links(w.c), label)
+                if w.twins { XCTAssertEqual(Set(links(w.s)), Set(links(w.c)), label) } else { XCTAssertEqual(links(w.s), links(w.c), label) }
             }
         }
     }
@@ -315,7 +351,7 @@ final class SyncTests: XCTestCase {
             var g = RNG(s: UInt64(seed))
             let w = World(try Fixture.make())
             defer { try? FileManager.default.removeItem(at: w.safari.url.deletingLastPathComponent()) }
-            func safariEdit(_ n: Int) throws { try randomEdits(try w.safari.snapshot().tree, &g, count: n, refusable: false) { try w.safari.edit($0); return try w.safari.snapshot().tree } }
+            func safariEdit(_ n: Int) throws { try randomEdits(try w.safari.snapshot().tree, &g, count: n, refusable: false, alike: seed % 4 == 0) { try w.safari.edit($0); return try w.safari.snapshot().tree } }
             try safariEdit(12); randomEdits(w.chrome.tree, &g, count: 12, refusable: false) { _ = w.chrome.apply($0); return w.chrome.tree }
             for round in 0..<6 {
                 w.chrome.failAfter = Int.random(in: 0..<6, using: &g)
@@ -324,7 +360,7 @@ final class SyncTests: XCTestCase {
                 try safariEdit(3)
                 let want = w.s
                 try w.sync()
-                if w.s != want || w.c != want { return XCTFail("seed \(seed) round \(round)\nwant \(want)\nSafari \(w.s)\nChrome \(w.c)") }
+                if w.s != want || !w.same(w.c, want) { return XCTFail("seed \(seed) round \(round)\nwant \(want)\nSafari \(w.s)\nChrome \(w.c)") }
                 try safariEdit(4); randomEdits(w.chrome.tree, &g, count: 4, refusable: false) { _ = w.chrome.apply($0); return w.chrome.tree }
             }
         }
@@ -336,10 +372,11 @@ final class SyncTests: XCTestCase {
             // With URLs Chrome refuses, a folder deleted in Chrome legitimately returns if it still
             // holds a Safari-only bookmark, so those seeds check convergence but not exact mirroring.
             let odd = seed % 2 == 1
+            let alike = seed % 8 > 5 // With second copies in one folder, which aren't copied.
             let w = World(try Fixture.make())
             defer { try? FileManager.default.removeItem(at: w.safari.url.deletingLastPathComponent()) }
-            func safariEdit(_ n: Int) throws { try randomEdits(try w.safari.snapshot().tree, &g, count: n, refusable: odd) { try w.safari.edit($0); return try w.safari.snapshot().tree } }
-            func chromeEdit(_ n: Int) { randomEdits(w.chrome.tree, &g, count: n, refusable: false) { _ = w.chrome.apply($0); return w.chrome.tree } }
+            func safariEdit(_ n: Int) throws { try randomEdits(try w.safari.snapshot().tree, &g, count: n, refusable: odd, alike: alike) { try w.safari.edit($0); return try w.safari.snapshot().tree } }
+            func chromeEdit(_ n: Int) { randomEdits(w.chrome.tree, &g, count: n, refusable: false, alike: alike) { _ = w.chrome.apply($0); return w.chrome.tree } }
             /// A run Chrome drops out of, then the retry. Safari already holds the merged result, so the
             /// retry may change only Chrome.
             func syncInterrupted(_ label: String, _ options: MergeOptions = .init()) throws {
@@ -353,20 +390,22 @@ final class SyncTests: XCTestCase {
             if !odd, mode != .merge { XCTAssertEqual(w.s, mode == .keepSafari ? mine : theirs, "seed \(seed) \(mode)") }
             for round in 0..<6 {
                 let label = "seed \(seed) round \(round)"
-                XCTAssertEqual(w.s, w.c, label)
+                XCTAssertTrue(w.same(w.s, w.c), label)
                 XCTAssertTrue(try w.sync().isEmpty, label + " not quiescent")
+                // A copy may take the place of what is moved away from next to it.
+                let exact = !odd && !w.twins
                 switch round % 3 {
                 case 0: // Safari alone: Chrome must become exactly Safari.
                     try safariEdit(5); let want = w.s
                     if round == 0 { try w.sync() } else { try syncInterrupted(label) }
-                    if !odd { XCTAssertEqual(w.c, want, label); XCTAssertEqual(w.s, want, label) }
+                    if exact { XCTAssertTrue(w.same(w.c, want), label); XCTAssertEqual(w.s, want, label) }
                 case 1: // Chrome alone: Safari must become exactly Chrome.
-                    chromeEdit(5); let want = w.c; try w.sync(); if !odd { XCTAssertEqual(w.s, want, label); XCTAssertEqual(w.c, want, label) }
+                    chromeEdit(5); let want = w.c; try w.sync(); if exact { XCTAssertTrue(w.same(w.s, want), label); XCTAssertEqual(w.c, want, label) }
                 default: // Both at once, with Chrome disconnecting part-way.
                     try safariEdit(4); chromeEdit(4)
                     try syncInterrupted(label); try w.sync()
                 }
-                if w.s != w.c { return XCTFail("diverged: \(label)") }
+                if !w.same(w.s, w.c) { return XCTFail("diverged: \(label)\nSafari \(w.s)\nChrome \(w.c)") }
             }
         }
     }

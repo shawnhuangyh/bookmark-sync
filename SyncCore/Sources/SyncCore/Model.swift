@@ -80,11 +80,25 @@ public struct Entry: Codable, Equatable, Sendable {
     public var sides: [SideInfo?]
 }
 
+public struct Copy: Codable, Equatable, Sendable {
+    /// The pair of the item it's a copy of.
+    public var pair: String
+    public var parent: String
+    public var title: String
+    public var url: String?
+}
+
 /// The last agreed state: the common ancestor for the three-way merge.
 public struct Baseline: Codable, Equatable, Sendable {
     public var chromeInstance: String?
     public var entries: [String: Entry] = [:]
     public var order: [String: [String]] = [:]
+    /// Items in each browser that a run couldn't copy to the other one. They are still to be copied, even if
+    /// they look like something next to them. Not in older files.
+    public var uncopied: [Set<String>]?
+    /// The second copies in each browser, by their ID there (see `Merger.findTwins`), as the run left them. One
+    /// that couldn't be changed along with its original no longer looks like it, and would be taken for new.
+    public var copies: [[String: Copy]]?
     public init() {}
     public var isEmpty: Bool { entries.isEmpty }
 }

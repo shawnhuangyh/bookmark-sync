@@ -106,12 +106,24 @@ func outline(_ t: FlatTree) -> [String] {
     return out
 }
 
+/// What is in an outline and in which folders, but not how often or in what order.
+func places(_ outline: [String]) -> Set<String> {
+    var path: [String] = []
+    return Set(outline.map { line in
+        let title = line.drop { $0 == " " }
+        path = path.prefix((line.count - title.count) / 2) + [String(title)]
+        return path.joined(separator: "/")
+    })
+}
+
 final class World {
     let safari: SafariStore
     let chrome = FakeChrome()
     var base = Baseline()
     /// What the last `sync()` did, as the app records it.
     var record: SyncRecord?
+    /// There are second copies, which only one browser has.
+    var twins = false
     init(_ s: SafariStore) { safari = s }
 
     @discardableResult func sync(_ options: MergeOptions = .init()) throws -> MergePlan {
@@ -122,9 +134,12 @@ final class World {
         precondition(Set(r.rows.map(\.id)) == Set(plan.opPairs.joined()), "the record must show every changed item")
         precondition(r.rows.allSatisfy { r.folders[$0.folder] != nil }, "every row needs its folder's path")
         record = r
+        twins = plan.twins.contains { !$0.isEmpty }
         base = Merger.nextBaseline(plan: plan, results: results, chromeInstance: nil)
         return plan
     }
+    /// Exactly the same, unless there are second copies.
+    func same(_ a: [String], _ b: [String]) -> Bool { twins ? places(a) == places(b) : a == b }
     var s: [String] { outline(try! safari.snapshot().tree) }
     var c: [String] { outline(chrome.tree) }
     func safariID(_ title: String) -> String { try! safari.snapshot().tree.nodes.values.first { $0.title == title }!.id }

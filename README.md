@@ -35,6 +35,8 @@ Reading List, tab groups and managed bookmarks are left alone.
 ## Behaviour
 
 - This Mac is the bridge: changes cross over while it is awake with the app and Chrome running. Anything missed is caught up later.
+- One Mac is enough, as iCloud and Chrome Sync carry the changes to the others. With the app on two Macs that share both accounts, each copies a new bookmark before the other's copy arrives, and one browser ends up with it twice. The app keeps such second copies in step and doesn't copy them on. The window says how many there are. To clear up, quit the app on one Mac, then delete the copies.
+- A bookmark that is in a folder twice, exactly the same, is copied to the other browser once.
 - If both browsers change the same bookmark differently, Safari wins. An edit beats a deletion, and so does moving a bookmark to another folder.
 - If more than 10 bookmarks and over 20% would be deleted at once, or one browser suddenly has none left, the app asks first.
 - Edits made in Chrome sync together once there have been none for a minute, or after 10 minutes if they don't stop. Settings has other waits, from none to 5 minutes. Sync Now doesn't wait. If you quit Chrome before then, they sync when it next opens.

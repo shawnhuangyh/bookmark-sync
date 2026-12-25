@@ -76,7 +76,7 @@ public struct SyncRecord: Codable, Equatable, Identifiable, Sendable {
         self.firstSync = firstSync
         let trees = [safari, chrome]
         var idOf: [[String: String]] = [[:], [:]]
-        for s in 0...1 { for (id, pair) in plan.pairOf[s] { idOf[s][pair] = id } }
+        for s in 0...1 { for (id, pair) in plan.pairOf[s] where !plan.twins[s].contains(id) { idOf[s][pair] = id } }
         func node(_ pair: String, _ s: Int) -> FlatNode? { idOf[s][pair].flatMap { trees[s].nodes[$0] } }
         func parentPair(_ n: FlatNode, _ s: Int) -> String { plan.pairOf[s][n.parent] ?? n.parent }
 
@@ -110,7 +110,7 @@ public struct SyncRecord: Codable, Equatable, Identifiable, Sendable {
                     let before = node(pair, k).map { Item(title: $0.title, url: $0.url) }
                     return Change(before: before, after: before, verbs: [])
                 }
-                sides[s].verbs.append(op.verb)
+                if !sides[s].verbs.contains(op.verb) { sides[s].verbs.append(op.verb) } // Again for a second copy.
                 if !r.ok {
                     sides[s].error = sides[s].error ?? r.error ?? "Failed"
                 } else {
@@ -134,11 +134,11 @@ public struct SyncRecord: Codable, Equatable, Identifiable, Sendable {
             for (a, b) in zip(list, list.dropFirst()) { next[a] = b }
         }
         for s in 0...1 {
-            for (folder, siblings) in trees[s].children {
+            for (folder, siblings) in trees[s].children where !plan.twins[s].contains(folder) {
                 let p = plan.pairOf[s][folder] ?? folder
                 var last: String?
                 for id in siblings {
-                    guard let pair = plan.pairOf[s][id] else { continue }
+                    guard let pair = plan.pairOf[s][id], !plan.twins[s].contains(id) else { continue }
                     if let t = plan.targets[pair] {
                         if t.parent == p { last = pair }
                     } else {

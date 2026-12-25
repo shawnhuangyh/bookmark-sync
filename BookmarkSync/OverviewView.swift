@@ -22,6 +22,7 @@ struct OverviewView: View {
                 .multilineTextAlignment(.center)
                 Bridge(sync: sync, look: look)
                 decision
+                if sync.isSetUp, sync.copies != [0, 0] { Copies(counts: sync.copies) }
                 if sync.isSetUp { RecentChanges(records: history.records, open: open) }
             }
             .frame(maxWidth: 660)
@@ -200,6 +201,25 @@ private struct Setup: View {
         case .start:
             if case .needsFirstSync(let previews) = sync.status { StartChoices(sync: sync, previews: previews) }
         }
+    }
+}
+
+/// Why one browser has more bookmarks than the other although they match.
+private struct Copies: View {
+    let counts: [Int]
+
+    var body: some View {
+        let sides = Side.allCases.filter { counts[$0.rawValue] > 0 }
+        let places = sides.map { "\(counts[$0.rawValue].formatted()) in \($0.name)" }.joined(separator: " and ")
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "square.on.square")
+            Text("Some bookmarks are there twice, side by side (\(places)). Only one of each is synced. If Bookmark Sync also runs on another Mac, that is why: one Mac is enough, so quit it there. Then you can delete the second copies.")
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
     }
 }
 

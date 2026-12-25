@@ -186,6 +186,26 @@ final class RetryTests: XCTestCase {
         XCTAssertEqual(w.s, w.c)
     }
 
+    /// A second copy that didn't get its original's new title no longer looks like it, but isn't a new bookmark.
+    func testASecondCopySurvivesAFailedRun() throws {
+        let w = try world()
+        let copy = w.chrome.apply([create("A", in: RootRef.bar, after: w.chromeID("C"))])[0].id!
+        XCTAssertTrue(try w.sync().isEmpty)
+        try w.safari.edit([Op(verb: .update, ref: w.safariID("A"), kind: .bookmark, title: "A2", url: "https://a.example/")])
+        try sync(w, chromeDoes: 1)
+        XCTAssertEqual(titles(w.chrome.tree, RootRef.bar), ["A2", "B", "C", "A"])
+        XCTAssertTrue(try w.sync().ops[0].isEmpty)
+        XCTAssertEqual(titles(w.chrome.tree, RootRef.bar), ["A2", "B", "C", "A2"])
+
+        // Nor is one that is left over from a deletion.
+        try w.safari.edit([Op(verb: .delete, ref: w.safariID("A2"), kind: .bookmark)])
+        try sync(w, chromeDoes: 1)
+        XCTAssertEqual(w.chrome.tree.nodes.values.filter { $0.title == "A2" }.map(\.id), [copy])
+        try w.sync()
+        XCTAssertEqual(w.s, w.c)
+        XCTAssertEqual(titles(w.chrome.tree, RootRef.bar), ["B", "C"])
+    }
+
     func testNothingAppliedMeansNothingWritten() throws {
         var f = Fixture.list("F", [Fixture.leaf("Hidden", "https://h.example/")])
         f["Children"] = [["WebBookmarkType": "WebBookmarkTypeProxy", "WebBookmarkUUID": UUID().uuidString, "Title": "Hidden"]]
