@@ -34,6 +34,8 @@ struct StatusLook {
             set(nil, "ellipsis", .blue, "Changes are waiting in Chrome", "They sync together after \(Self.time(sync.quiet)) without edits.")
         case .paused:
             set("pause.circle", "pause.fill", .orange, "Syncing is paused", "Changes made now will sync when you resume.")
+        case .waitingForChrome where sync.extensionMissing:
+            set("exclamationmark.triangle", "puzzlepiece.extension.fill", .orange, "The Chrome extension isn't connected", "Chrome is open, but nothing syncs without the extension.", action: "Connect the Extension…")
         case .waitingForChrome:
             set(nil, "hourglass", .gray, "Waiting for Chrome", "Changes in Safari are kept until Chrome opens.")
         case .needsAccess:
@@ -80,7 +82,7 @@ struct BrowserLook {
         self.side = side
         count = sync.counts[side.rawValue]
         (note, symbol, tint) = side == .safari ? Self.safari(sync) : sync.chromeConnected
-            ? ("Connected", "checkmark.circle.fill", .green) : ("Not connected", "bolt.horizontal.circle", .orange)
+            ? ("Connected", "checkmark.circle.fill", .green) : (sync.extensionMissing ? "No extension" : "Not connected", "bolt.horizontal.circle", .orange)
     }
 
     @MainActor private static func safari(_ sync: SyncController) -> (String, String, Color) {

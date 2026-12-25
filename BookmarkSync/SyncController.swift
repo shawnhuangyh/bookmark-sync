@@ -32,6 +32,8 @@ final class SyncController: ObservableObject {
     @Published private(set) var copies = [0, 0]
     /// No sync before then, unless the user asks. See `takeBreak`.
     @Published private(set) var rest: Date?
+    /// Chrome is open, but its extension hasn't connected, and isn't going to by itself.
+    @Published private(set) var extensionMissing = false
     @Published private(set) var iCloud = ICloudUploader.State.off
     @Published private(set) var loginItemError: String?
     @Published var paused = UserDefaults.standard.bool(forKey: "paused") {
@@ -67,6 +69,8 @@ final class SyncController: ObservableObject {
     private var failures = 0
     /// When changes were synced lately, while there were second copies. See `takeBreak`.
     private var busy: [ContinuousClock.Instant] = []
+    /// Since when Chrome has been open without its extension.
+    private var alone: SuspendingClock.Instant?
     private var safariStamp: Date?
     private var poll: Timer?
 
@@ -99,7 +103,7 @@ final class SyncController: ObservableObject {
             status = .problem(error.localizedDescription)
             return
         }
-        poll = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.checkSafari() } }
+        poll = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.checkSafari(); self?.checkChrome() } }
         poll?.tolerance = 1
         syncSoon(after: 0)
     }
@@ -107,6 +111,7 @@ final class SyncController: ObservableObject {
     private func connected(_ instance: String?) {
         self.instance = instance
         failures = 0
+        checkChrome()
         // Once only, so an extension that can't do it (older than 1.0.2) still syncs.
         if instance != nil, (try? FileManager.default.removeItem(at: Paths.extensionChanged)) != nil {
             chrome.reloadExtension { try? Data().write(to: Paths.extensionChanged) }
@@ -117,6 +122,26 @@ final class SyncController: ObservableObject {
     private func checkSafari() {
         let stamp = (try? FileManager.default.attributesOfItem(atPath: safari.url.path))?[.modificationDate] as? Date
         if stamp != safariStamp || status == .needsAccess { safariStamp = stamp; syncSoon(after: 1) }
+    }
+
+    /// The extension connects within a minute of Chrome opening: it tries every 30 s, and the host waits up
+    /// to 16 s when it was turned away. Without a window, Chrome may not have its extensions running at all.
+    private func checkChrome() {
+        guard instance == nil, isSetUp, let app = NSRunningApplication.runningApplications(withBundleIdentifier: "com.google.Chrome").first else {
+            alone = nil
+            if extensionMissing { extensionMissing = false }
+            return
+        }
+        let since = alone ?? .now
+        alone = since
+        guard !extensionMissing, since.duration(to: .now) > .seconds(90) else { return }
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? []
+        let open = windows.contains { w in
+            guard w[kCGWindowOwnerPID] as? pid_t == app.processIdentifier, w[kCGWindowLayer] as? Int == 0,
+                  let bounds = w[kCGWindowBounds] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
+            return frame.width > 300 && frame.height > 200
+        }
+        if open { extensionMissing = true }
     }
 
     /// With this app on two Macs, each can go on answering what the other one did, as both sync before the

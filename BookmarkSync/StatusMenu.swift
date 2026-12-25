@@ -42,7 +42,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         let image = look.bar.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) } ?? Self.glyph
         image.accessibilityDescription = "Bookmark Sync: \(look.title)"
         item.button?.image = image
-        item.button?.appearsDisabled = sync.status == .waitingForChrome
+        item.button?.appearsDisabled = sync.status == .waitingForChrome && look.action == nil
         // Rebuilding drops the highlight, so only do it when something visible changed.
         if isOpen, signature(look) != shown { build() }
     }

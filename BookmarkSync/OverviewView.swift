@@ -44,9 +44,7 @@ struct OverviewView: View {
                 case .paused: Button("Resume Syncing") { sync.paused = false }
                 case .problem: Button("Try Again") { sync.syncNow() }
                 case .needsAccess: Button("Open Full Disk Access Settings…") { sync.openAccessSettings() }
-                case .waitingForChrome:
-                    Button("Open Chrome") { sync.openChrome() }
-                    Text("Already open? Check that the Bookmark Sync extension is turned on.").font(.callout).foregroundStyle(.secondary)
+                case .waitingForChrome where !sync.extensionMissing: Button("Open Chrome") { sync.openChrome() }
                 default: EmptyView()
                 }
             }
@@ -64,6 +62,8 @@ struct OverviewView: View {
             Panel { StartChoices(sync: sync, previews: previews).padding(16) }
         } else if case .needsApproval(let side, let missing) = sync.status {
             Panel { Missing(sync: sync, side: side, items: missing) }
+        } else if sync.status == .waitingForChrome, sync.extensionMissing {
+            Panel { Reconnect(sync: sync).padding(16) }
         }
     }
 }
@@ -200,6 +200,30 @@ private struct Setup: View {
             Button("Show Extension Folder") { sync.revealExtension() }.buttonStyle(.borderedProminent).controlSize(.large)
         case .start:
             if case .needsFirstSync(let previews) = sync.status { StartChoices(sync: sync, previews: previews) }
+        }
+    }
+}
+
+/// Chrome is open and its extension isn't there: what to check, the most likely first.
+private struct Reconnect: View {
+    let sync: SyncController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("What to check in Chrome").font(.headline)
+            step(1, "Open a window of the Chrome profile you sync. The extension works only while its profile is open.")
+            step(2, "Open chrome://extensions. Turn on Developer mode and Bookmark Sync: without Developer mode, Chrome turns the extension off.")
+            step(3, "If Bookmark Sync isn't in the list, drag in the extension folder.")
+            Button("Show Extension Folder") { sync.revealExtension() }.padding(.leading, 26)
+            step(4, "If it's on already, quit Chrome and open it again.")
+            Text("It connects within a minute. What you change in Safari until then syncs afterwards.").font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private func step(_ n: Int, _ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("\(n).").monospacedDigit().foregroundStyle(.secondary).frame(width: 16, alignment: .trailing)
+            Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
