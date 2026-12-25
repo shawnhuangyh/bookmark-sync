@@ -71,6 +71,17 @@ extension SyncRecord {
 }
 
 extension SyncRecord.Row {
+    /// The browser the sync changed, or the first if it changed both.
+    var changed: Side { Side.allCases.first { !sides[$0.rawValue].verbs.isEmpty } ?? .safari }
+    /// The item as the sync left it, or as it was if it's gone. A refused one is only in the other browser.
+    var item: SyncRecord.Item? {
+        let change = sides[changed.rawValue]
+        return change.after ?? change.before ?? sides[changed.other.rawValue].after
+    }
+    var title: String { item.flatMap { $0.title.isEmpty ? nil : $0.title } ?? "Untitled" }
+    /// "Added to Safari"
+    var sentence: String { Tone.sentence(sides[changed.rawValue], changed) }
+
     func matches(_ text: String) -> Bool {
         // The same item usually shows up on both sides, before and after: look at each version once.
         var seen: [SyncRecord.Item] = []

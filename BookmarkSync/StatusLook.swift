@@ -60,6 +60,35 @@ struct StatusLook {
     }
 }
 
+/// How one browser stands: its card in the window, and its line in the menu.
+struct BrowserLook {
+    let side: Side
+    /// Bookmarks in it when last read.
+    let count: Int?
+    let note: String, symbol: String
+    let tint: Color
+
+    @MainActor init(_ side: Side, _ sync: SyncController) {
+        self.side = side
+        count = sync.counts[side.rawValue]
+        (note, symbol, tint) = side == .safari ? Self.safari(sync) : sync.chromeConnected
+            ? ("Connected", "checkmark.circle.fill", .green) : ("Not connected", "bolt.horizontal.circle", .orange)
+    }
+
+    @MainActor private static func safari(_ sync: SyncController) -> (String, String, Color) {
+        if sync.status == .needsAccess { return ("No access", "lock.circle.fill", .orange) }
+        switch sync.iCloud {
+        case .off: return ("Not in iCloud", "icloud.slash", .secondary)
+        case .upToDate: return ("iCloud is up to date", "checkmark.icloud.fill", .green)
+        case .uploading(let n): return ("Uploading \(changes(n)) to iCloud", "arrow.clockwise.icloud.fill", .blue)
+        case .waiting(let n, nil): return ("\(changes(n)) waiting for iCloud", "icloud.and.arrow.up", .secondary)
+        case .waiting(let n, let retry?): return ("\(changes(n)) for iCloud, next try at \(retry.formatted(date: .omitted, time: .shortened))", "exclamationmark.icloud.fill", .orange)
+        }
+    }
+
+    private static func changes(_ n: Int) -> String { n == 1 ? "1 change" : "\(n.formatted()) changes" }
+}
+
 /// What's left to do before the first sync.
 enum SetupStep: Int, CaseIterable {
     case access = 1, chrome, start

@@ -18,7 +18,7 @@ Chrome <-> extension <-> bookmark-sync-host <-> Bookmark Sync.app <-> Bookmarks.
 
 - **The window** shows how Safari and Chrome stand, anything that needs a decision, and the latest changes. Open it from the menu bar, or by opening the app again. The app is in the Dock only while the window is open.
 - **History**, in the window's sidebar, lists the latest 100 syncs. Each opens as a diff, Safari on the left and Chrome on the right: what was added, edited, moved or deleted in each browser, and what failed. Search finds syncs by bookmark title or URL. They are kept in `History/` next to the backups.
-- **The menu bar icon** has the state, Sync Now, Pause and the last three changes.
+- **The menu bar icon** has the state of the sync and of each browser, the last three changes, and what you can do right now: Sync Now and Pause, or Open Chrome, Try Again or Resume when that is what's needed.
 - **Updates** are downloaded in the background with [Sparkle](https://sparkle-project.org) and installed when the app quits. The menu offers one that is ready. Settings can turn this off, or switch to betas. The Chrome extension comes with the app and reloads itself when an update changes it.
 
 ## What maps to what

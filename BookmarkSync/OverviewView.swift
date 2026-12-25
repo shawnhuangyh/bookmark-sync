@@ -102,12 +102,11 @@ private struct Bridge: View {
     var body: some View {
         GlassGroup(spacing: 18) {
             HStack(spacing: 0) {
-                BrowserCard(side: .safari, count: sync.counts[0], note: safariNote.text, symbol: safariNote.symbol, tint: safariNote.tint)
+                BrowserCard(look: BrowserLook(.safari, sync))
                 Spacer().frame(width: gap(sync.status != .needsAccess))
                 sign.zIndex(1)
                 Spacer().frame(width: gap(sync.chromeConnected))
-                BrowserCard(side: .chrome, count: sync.counts[1], note: sync.chromeConnected ? "Connected" : "Not connected",
-                            symbol: sync.chromeConnected ? "checkmark.circle.fill" : "bolt.horizontal.circle", tint: sync.chromeConnected ? .green : .orange)
+                BrowserCard(look: BrowserLook(.chrome, sync))
             }
         }
     }
@@ -131,38 +130,22 @@ private struct Bridge: View {
         .glass(in: Circle())
         .accessibilityLabel(look.title)
     }
-
-    private var safariNote: (text: String, symbol: String, tint: Color) {
-        if sync.status == .needsAccess { return ("No access", "lock.circle.fill", .orange) }
-        switch sync.iCloud {
-        case .off: return ("Not in iCloud", "icloud.slash", .secondary)
-        case .upToDate: return ("iCloud is up to date", "checkmark.icloud.fill", .green)
-        case .uploading(let n): return ("Uploading \(Self.changes(n)) to iCloud", "arrow.clockwise.icloud.fill", .blue)
-        case .waiting(let n, nil): return ("\(Self.changes(n)) waiting for iCloud", "icloud.and.arrow.up", .secondary)
-        case .waiting(let n, let retry?): return ("\(Self.changes(n)) for iCloud, next try at \(retry.formatted(date: .omitted, time: .shortened))", "exclamationmark.icloud.fill", .orange)
-        }
-    }
-
-    private static func changes(_ n: Int) -> String { n == 1 ? "1 change" : "\(n.formatted()) changes" }
 }
 
 private struct BrowserCard: View {
-    let side: Side
-    let count: Int?
-    let note: String, symbol: String
-    let tint: Color
+    let look: BrowserLook
 
     var body: some View {
         VStack(spacing: 8) {
-            Image(nsImage: Browser.icon(side)).resizable().frame(width: 56, height: 56)
+            Image(nsImage: Browser.icon(look.side)).resizable().frame(width: 56, height: 56)
             VStack(spacing: 2) {
-                Text(side.name).font(.headline)
-                Text(count.map { $0 == 1 ? "1 bookmark" : "\($0.formatted()) bookmarks" } ?? "–").monospacedDigit().contentTransition(.numericText())
+                Text(look.side.name).font(.headline)
+                Text(look.count.map { $0 == 1 ? "1 bookmark" : "\($0.formatted()) bookmarks" } ?? "–").monospacedDigit().contentTransition(.numericText())
             }
             // Not a `Label`: symbols of different heights would shift the two cards' text apart.
             HStack(spacing: 5) {
-                Image(systemName: symbol).foregroundStyle(tint).frame(width: 18, height: 14)
-                Text(note).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.center)
+                Image(systemName: look.symbol).foregroundStyle(look.tint).frame(width: 18, height: 14)
+                Text(look.note).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.center)
             }
             .font(.callout)
         }
@@ -340,12 +323,12 @@ private struct RecentChanges: View {
 
     private enum Entry: Identifiable {
         case sync(SyncRecord)
-        case item(SyncRecord, SyncRecord.Row, Side)
+        case item(SyncRecord, SyncRecord.Row)
 
         var id: String {
             switch self {
             case .sync(let r): r.id.uuidString
-            case .item(let r, let row, _): "\(r.id) \(row.id)"
+            case .item(let r, let row): "\(r.id) \(row.id)"
             }
         }
     }
@@ -373,7 +356,7 @@ private struct RecentChanges: View {
     private var entries: [Entry] {
         Array(records.prefix(6).flatMap { r -> [Entry] in
             if r.firstSync != nil || r.rows.count > 5 { return [.sync(r)] }
-            return r.rows.compactMap { row in Side.allCases.first { !row.sides[$0.rawValue].verbs.isEmpty }.map { .item(r, row, $0) } }
+            return r.rows.map { .item(r, $0) }
         }.prefix(6))
     }
 
@@ -390,13 +373,11 @@ private struct RecentChanges: View {
                     }
                 }
             } open: { open(.record(record.id)) }
-        case .item(let record, let row, let side):
-            let change = row.sides[side.rawValue], tone = Tone(change)
-            // A refused item is only on the other side.
-            let item = change.after ?? change.before ?? row.sides[side.other.rawValue].after
-            let place = item?.url.flatMap { URL(string: $0)?.host() } ?? (row.kind == .folder ? "Folder" : nil)
-            ChangeRow(symbol: tone.symbol, color: tone.color, title: item.map(\.title).flatMap { $0.isEmpty ? nil : $0 } ?? "Untitled", date: record.date) {
-                Text([Tone.sentence(change, side), place].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary)
+        case .item(let record, let row):
+            let tone = Tone(row.sides[row.changed.rawValue])
+            let place = row.item?.url.flatMap { URL(string: $0)?.host() } ?? (row.kind == .folder ? "Folder" : nil)
+            ChangeRow(symbol: tone.symbol, color: tone.color, title: row.title, date: record.date) {
+                Text([row.sentence, place].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary)
             } open: { open(.record(record.id)) }
         }
     }

@@ -3,8 +3,8 @@ import Combine
 import SwiftUI
 import SyncCore
 
-/// The menu bar item: how things stand and quick actions. Anything to read or decide is in the main window.
-/// The menu is rebuilt from `SyncController` when it opens and while it is open.
+/// The menu bar item: how things stand, then quick actions, the latest changes, and the app itself.
+/// Anything to read or decide is in the main window. The menu is rebuilt from `SyncController` when it opens and while it is open.
 @MainActor
 final class StatusMenu: NSObject, NSMenuDelegate {
     private let sync: SyncController
@@ -47,8 +47,12 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         if isOpen, signature(look) != shown { build() }
     }
 
+    /// Before the first sync there is nothing to compare, and the steps of the setup name the browsers.
+    private var browsers: [BrowserLook] { sync.isSetUp ? Side.allCases.map { BrowserLook($0, sync) } : [] }
+
     private func signature(_ look: StatusLook) -> [String] {
-        [look.title, look.detail ?? "", look.action ?? "", "\(sync.paused) \(sync.canSyncNow)", updates.waiting ?? ""] + recent.map(\.id.uuidString)
+        [look.title, look.detail ?? "", look.action ?? "", "\(sync.paused) \(sync.canSyncNow)", updates.waiting ?? ""]
+            + browsers.map { "\($0.count ?? -1) \($0.note)" } + recent.map(\.id.uuidString)
     }
 
     private func build() {
@@ -56,37 +60,67 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         shown = signature(look)
         menu.removeAllItems()
 
-        let header = NSHostingView(rootView: StatusHeader(look: look))
-        header.frame.size = header.fittingSize
+        // As high as it gets at its own width, but it follows a menu that is wider.
+        let header = NSHostingController(rootView: MenuHeader(look: look, browsers: browsers))
+        header.sizingOptions = []
+        header.view.frame.size = NSSize(width: MenuHeader.width, height: header.sizeThatFits(in: NSSize(width: MenuHeader.width, height: 1000)).height)
+        header.view.autoresizingMask = .width
         let top = NSMenuItem()
-        top.view = header
+        top.view = header.view
         menu.addItem(top)
-        if let action = look.action {
-            menu.addItem(ActionItem(action) { [window] in window.show(.overview) })
-        }
 
         menu.addItem(.separator())
-        menu.addItem(ActionItem("Open Bookmark Sync", key: "o") { [window] in window.show() })
-        let now = ActionItem("Sync Now", key: "r") { [sync] in sync.syncNow() }
-        now.isEnabled = sync.canSyncNow
-        menu.addItem(now)
-        menu.addItem(ActionItem(sync.paused ? "Resume Syncing" : "Pause Syncing") { [sync] in sync.paused.toggle() })
+        addActions(look)
 
         if !recent.isEmpty {
             menu.addItem(.separator())
             menu.addItem(.sectionHeader(title: "Recent Changes"))
-            for record in recent {
-                let when = record.date.formatted(Calendar.current.isDateInToday(record.date) ? .dateTime.hour().minute() : .dateTime.day().month().hour().minute())
-                menu.addItem(ActionItem(Self.short(record.headline), detail: when) { [window] in window.show(.record(record.id)) })
-            }
+            for record in recent { menu.addItem(item(for: record)) }
         }
 
         menu.addItem(.separator())
         if let version = updates.waiting {
             menu.addItem(ActionItem("Update to \(version)…") { [updates] in updates.check() })
         }
+        menu.addItem(ActionItem("Open Bookmark Sync", key: "o") { [window] in window.show() })
         menu.addItem(ActionItem("Settings…", key: ",") { [window] in window.show(.settings) })
         menu.addItem(ActionItem("Quit Bookmark Sync", key: "q") { NSApp.terminate(nil) })
+    }
+
+    /// First what helps in this state, in place of a Sync Now that would do nothing.
+    private func addActions(_ look: StatusLook) {
+        if let action = look.action {
+            menu.addItem(ActionItem(action) { [window] in window.show(.overview) })
+        } else if !sync.paused {
+            switch sync.status {
+            case .waitingForChrome:
+                menu.addItem(ActionItem("Open Chrome") { [sync] in sync.openChrome() })
+            case .problem:
+                menu.addItem(ActionItem("Try Again", key: "r") { [sync] in sync.syncNow() })
+            default:
+                let now = ActionItem("Sync Now", key: "r") { [sync] in sync.syncNow() }
+                now.isEnabled = sync.canSyncNow
+                menu.addItem(now)
+            }
+        }
+        if sync.paused {
+            menu.addItem(ActionItem("Resume Syncing") { [sync] in sync.paused = false })
+        } else if sync.isSetUp {
+            menu.addItem(ActionItem("Pause Syncing") { [sync] in sync.paused = true })
+        }
+    }
+
+    /// One bookmark by its title, a bigger sync by how much it changed.
+    private func item(for record: SyncRecord) -> ActionItem {
+        let row = record.firstSync == nil && record.rows.count == 1 ? record.rows.first : nil
+        let failed = row == nil && record.failures > 0 ? "\(record.failures.formatted()) failed" : nil
+        let detail = [row?.sentence, RecordRow.when(record.date), failed].compactMap { $0 }.joined(separator: " · ")
+        let item = ActionItem(Self.short(row?.title ?? record.headline), detail: detail) { [window] in window.show(.record(record.id)) }
+        let tone = row.map { Tone($0.sides[$0.changed.rawValue]) }
+        item.image = Self.mark(tone?.symbol ?? "arrow.triangle.2.circlepath", tone?.color ?? .blue)
+        // Commands go without images, as macOS 27 has it. These tell what was done.
+        if #available(macOS 27, *) { item.preferredImageVisibility = .visible }
+        return item
     }
 
     /// The app icon's two bookmarks, one behind the other.
@@ -115,8 +149,27 @@ final class StatusMenu: NSObject, NSMenuDelegate {
         return image
     }()
 
-    /// A long bookmark title would stretch the whole menu.
-    private static func short(_ text: String) -> String { text.count > 44 ? text.prefix(28) + "…" + text.suffix(15) : text }
+    /// Under the signs and icons in the header, and the text next to it under the text there. White on a
+    /// colour, as anything else is lost in the blue of a chosen item.
+    private static func mark(_ symbol: String, _ color: Color) -> NSImage {
+        let look = NSImage.SymbolConfiguration(pointSize: 20, weight: .medium).applying(.init(paletteColors: [.white, NSColor(color)]))
+        let sign = NSImage(systemSymbolName: symbol + ".circle.fill", accessibilityDescription: nil)?.withSymbolConfiguration(look)
+        return NSImage(size: NSSize(width: MenuHeader.icon + MenuHeader.gap - 6, height: 24), flipped: false) { space in // AppKit adds 6.
+            guard let sign else { return false }
+            sign.draw(in: NSRect(x: (MenuHeader.icon - sign.size.width) / 2, y: space.midY - sign.size.height / 2, width: sign.size.width, height: sign.size.height))
+            return true
+        }
+    }
+
+    /// A long bookmark title would stretch the whole menu. Measured, as characters differ a lot in width.
+    private static func short(_ text: String) -> String {
+        let line = text.prefix(200).split(whereSeparator: \.isNewline).joined(separator: " ")
+        func fits(_ s: String) -> Bool { (s as NSString).size(withAttributes: [.font: NSFont.menuFont(ofSize: 0)]).width <= MenuHeader.text }
+        if fits(line) { return line }
+        var cut = line
+        while !cut.isEmpty, !fits(cut + "…") { cut.removeLast() }
+        return cut.trimmingCharacters(in: .whitespaces) + "…"
+    }
 }
 
 /// A menu item that runs a closure.
@@ -138,26 +191,56 @@ final class ActionItem: NSMenuItem {
     @objc private func run() { MainActor.assumeIsolated { handler() } }
 }
 
-private struct StatusHeader: View {
+/// The state of the sync, and of each browser below it.
+private struct MenuHeader: View {
+    static let width: CGFloat = 330, margin: CGFloat = 16, icon: CGFloat = 28, gap: CGFloat = 8
+    /// What a menu item with an image has for its title: AppKit keeps room for shortcuts next to all of them.
+    static var text: CGFloat { width - 2 * margin - icon - gap - 48 }
     let look: StatusLook
+    let browsers: [BrowserLook]
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: look.sign)
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 28, height: 28)
-                .background(look.tint.gradient, in: Circle())
-            VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: 10) {
+            line {
+                Image(systemName: look.sign)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: Self.icon, height: Self.icon)
+                    .background(look.tint.gradient, in: Circle())
+            } text: {
                 Text(look.title).font(.system(size: 13, weight: .semibold))
                 if let detail = look.detail {
                     Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(3)
                 }
             }
-            .fixedSize(horizontal: false, vertical: true)
+            ForEach(browsers, id: \.side) { browser in
+                line {
+                    Image(nsImage: Browser.icon(browser.side)).resizable().frame(width: 26, height: 26)
+                } text: {
+                    HStack {
+                        Text(browser.side.name)
+                        Spacer()
+                        if let count = browser.count { Text(count.formatted()).monospacedDigit().foregroundStyle(.secondary) }
+                    }
+                    .font(.system(size: 13))
+                    HStack(spacing: 4) {
+                        Image(systemName: browser.symbol).foregroundStyle(browser.tint)
+                        Text(browser.note).foregroundStyle(.secondary)
+                    }
+                    .font(.system(size: 11))
+                }
+                .accessibilityElement(children: .combine)
+            }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, Self.margin)
         .padding(.vertical, 6)
-        .frame(width: 290, alignment: .leading)
+        .frame(minWidth: Self.width, maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func line(@ViewBuilder icon: () -> some View, @ViewBuilder text: () -> some View) -> some View {
+        HStack(spacing: Self.gap) {
+            icon().frame(width: Self.icon)
+            VStack(alignment: .leading, spacing: 1, content: text).fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
