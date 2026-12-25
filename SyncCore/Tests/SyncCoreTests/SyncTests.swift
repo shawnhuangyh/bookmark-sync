@@ -76,6 +76,21 @@ final class SyncTests: XCTestCase {
         }
     }
 
+    /// Chrome's Mobile Bookmarks isn't in the baseline as long as it's empty.
+    func testMoveIntoEmptyMobileBookmarksBeatsDelete() throws {
+        let w = try world()
+        w.chrome.tree.nodes["3"] = FlatNode(id: "3", kind: .folder, title: "Mobile Bookmarks", url: nil, parent: RootRef.other, permanent: true)
+        w.chrome.tree.children["3"] = []
+        w.chrome.tree.children[RootRef.other] = ["3"]
+        try w.sync()
+        _ = w.chrome.apply([Op(verb: .move, ref: w.chromeID("One"), kind: .bookmark, parent: "3")])
+        try w.safari.edit([Op(verb: .delete, ref: w.safariID("One"), kind: .bookmark)])
+        try w.sync()
+        XCTAssertEqual(Array(w.s.suffix(3)), ["root:other", "  Mobile Bookmarks|folder", "    One|https://one.example/"])
+        XCTAssertEqual(w.s, w.c)
+        XCTAssertTrue(try w.sync().isEmpty)
+    }
+
     func testFirstSyncModes() throws {
         for mode in FirstSync.allCases {
             let w = World(try Fixture.make(bar: [Fixture.leaf("A", "https://a.example/"), Fixture.leaf("B", "https://b.example/")]))
