@@ -44,6 +44,8 @@ final class SyncController: ObservableObject {
     private var running = false, again = false
     /// A choice the user made while a run was going, for the next one.
     private var requested: MergeOptions?
+    /// The user asked for a sync while a run was going, so the next one doesn't wait for edits in Chrome to stop.
+    private var asked = false
     /// Deletions on each side (indexed by `Side.rawValue`) that the user approved or that were tried
     /// and failed. Up to this many are made without asking again.
     private var approved = [0, 0]
@@ -132,7 +134,7 @@ final class SyncController: ObservableObject {
     func syncNow(_ choice: MergeOptions? = nil) {
         settling?.cancel()
         edits = nil
-        Task { await sync(choice) }
+        Task { await sync(choice, asked: true) }
     }
 
     /// Waits for things to settle, since iCloud and Chrome Sync often deliver changes in bursts.
@@ -159,16 +161,22 @@ final class SyncController: ObservableObject {
         syncNow()
     }
 
-    private func sync(_ choice: MergeOptions? = nil) async {
-        if running { again = true; requested = choice ?? requested; return }
-        let options = choice ?? requested ?? .init()
+    private func sync(_ choice: MergeOptions? = nil, asked: Bool = false) async {
+        if running {
+            again = true
+            requested = choice ?? requested
+            self.asked = self.asked || asked
+            return
+        }
+        let options = choice ?? requested ?? .init(), waits = !(asked || self.asked)
         requested = nil
+        self.asked = false
         running = true
         retry?.cancel()
         defer { running = false; if again { again = false; syncSoon(after: 0.5) } }
         do {
             for attempt in 1...4 {
-                do { try await cycle(options); return } catch SafariError.changedUnderneath where attempt < 4 { try await Task.sleep(for: .seconds(1)) }
+                do { try await cycle(options, waits: waits); return } catch SafariError.changedUnderneath where attempt < 4 { try await Task.sleep(for: .seconds(1)) }
             }
         } catch SafariError.noAccess {
             status = .needsAccess
@@ -186,7 +194,8 @@ final class SyncController: ObservableObject {
         return min(first * pow(2, Double(failures)), 3600)
     }
 
-    private func cycle(_ options: MergeOptions) async throws {
+    /// `waits`: leaves edits in Chrome for later until they stop.
+    private func cycle(_ options: MergeOptions, waits: Bool) async throws {
         let safari = self.safari
         let s = try await Self.offMain { try safari.snapshot() }
         counts[0] = s.tree.bookmarkCount
@@ -195,7 +204,7 @@ final class SyncController: ObservableObject {
         guard let instance else { status = .waitingForChrome; return }
         // Checked here, as syncs for other reasons must wait too. One follows each upload, which rewrites
         // Safari's file, and it would take along half of what is being tidied up.
-        if isPaired, let settled, settled > .now {
+        if waits, isPaired, let settled, settled > .now {
             switch status {
             case .needsApproval, .problem: break // Still true, and more useful to know.
             default: status = .collecting
