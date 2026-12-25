@@ -18,6 +18,8 @@ final class MainWindow: NSObject, NSWindowDelegate {
 
     init(sync: SyncController, updates: Updates) { self.sync = sync; self.updates = updates }
 
+    var isInFront: Bool { NSApp.isActive && window?.isKeyWindow == true }
+
     /// Opens the window, at `page` if given.
     func show(_ page: Page? = nil) {
         if let page { navigator.page = page }

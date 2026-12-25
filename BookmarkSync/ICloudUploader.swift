@@ -41,9 +41,6 @@ final class ICloudUploader {
     private var cooling: Task<Void, Never>?
 
     init() {
-        let center = UNUserNotificationCenter.current()
-        center.delegate = NotificationPresenter.shared
-        center.requestAuthorization(options: [.alert]) { _, _ in }
         // Safari may quit with edits still waiting, for example if it was open but never uploaded them.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication, app.bundleIdentifier == Self.safari else { return }
@@ -179,13 +176,5 @@ final class ICloudUploader {
             return n > 0 ? "\(n) \(word)" : nil
         }
         return "\(changes.count) \(changes.count == 1 ? "change" : "changes") from Chrome: " + counts.joined(separator: ", ")
-    }
-}
-
-/// Shows banners even while the app's window is in front.
-private final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate {
-    static let shared = NotificationPresenter()
-    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
-        completionHandler([.banner, .list])
     }
 }

@@ -17,10 +17,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var updates = Updates()
     private lazy var window = MainWindow(sync: sync, updates: updates)
     private var menu: StatusMenu?
+    private var notifier: Notifier?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = mainMenu()
         menu = StatusMenu(sync: sync, updates: updates, window: window)
+        notifier = Notifier(sync: sync, window: window)
         // Opened by the user rather than at login: show something. Setup can't wait for either.
         if !Self.openedAtLogin || !sync.isSetUp { window.show() }
     }
