@@ -95,7 +95,7 @@ private struct MainView: View {
             SettingsView(sync: sync, history: history, updates: updates)
         case .record(let id):
             if let record = history.records.first(where: { $0.id == id }) {
-                DiffView(record: record, filter: query)
+                DiffView(record: record, filter: query, sync: sync).id(record.id)
             } else {
                 ContentUnavailableView("Not in the History", systemImage: "clock.arrow.circlepath", description: Text("Only the latest \(HistoryStore.limit) syncs are kept."))
                     .navigationTitle("History")

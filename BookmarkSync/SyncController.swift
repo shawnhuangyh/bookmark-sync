@@ -206,6 +206,12 @@ final class SyncController: ObservableObject {
 
     func firstSync(_ mode: FirstSync) { syncNow(.init(firstSync: mode)) }
     func restoreDeleted() { syncNow(.init(restoreDeletions: true)) }
+    func undo(_ what: Undo) { syncNow(.init(undo: [what])) }
+    /// What `undo` would do. Nothing for a Chrome profile that isn't the one synced last.
+    func outcome(of what: Undo) async -> Undo.Outcome? {
+        guard isPaired, let now = baseline else { return nil }
+        return try? await Self.offMain { what.outcome(on: now) }
+    }
     /// `side` is the browser they disappeared from. If more are gone by now, it asks again.
     func approveDeletions(from side: Side, count: Int) {
         approved[side.other.rawValue] = count
@@ -213,6 +219,9 @@ final class SyncController: ObservableObject {
     }
 
     private func sync(_ choice: MergeOptions? = nil, asked: Bool = false) async {
+        var choice = choice
+        // Things to take back add up, as the user can go down a list quicker than it syncs. Otherwise the latest counts.
+        if let undo = choice?.undo, !undo.isEmpty, let requested { choice = requested; choice!.undo += undo }
         if running {
             again = true
             requested = choice ?? requested
@@ -291,9 +300,9 @@ final class SyncController: ObservableObject {
             // Signing out of iCloud or Chrome can look like "everything was deleted". Ask first.
             for side in Side.allCases {
                 let trees = side == .safari ? (here: s.tree, there: c.tree) : (here: c.tree, there: s.tree)
-                let n = plan.deletions(on: side), emptied = n > 1 && trees.there.bookmarkCount == 0
+                let gone = plan.deletions(on: side), n = gone.count, emptied = n > 1 && trees.there.bookmarkCount == 0
                 if n > max(10, trees.here.bookmarkCount / 5) || emptied, n > approved[side.rawValue] {
-                    let missing = plan.ops[side.rawValue].filter { $0.verb == .delete && $0.kind == .bookmark }.map { op in
+                    let missing = gone.map { op in
                         SyncRecord.Item(title: trees.here.nodes[op.ref]?.title ?? "", url: trees.here.nodes[op.ref]?.url)
                     }
                     status = .needsApproval(from: side.other, missing: missing.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending })

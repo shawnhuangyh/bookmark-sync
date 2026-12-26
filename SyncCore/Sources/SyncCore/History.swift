@@ -22,6 +22,13 @@ public struct SyncRecord: Codable, Equatable, Identifiable, Sendable {
         public var error: String?
     }
 
+    /// Where an item was: a folder, and what came before and after it there, by pair.
+    public struct Place: Codable, Equatable, Sendable {
+        public var folder: String
+        public var previous: String?
+        public var next: String?
+    }
+
     public struct Row: Codable, Equatable, Identifiable, Sendable {
         /// The pair UUID, as in the baseline.
         public var id: String
@@ -30,11 +37,17 @@ public struct SyncRecord: Codable, Equatable, Identifiable, Sendable {
         public var folder: String
         /// Indexed by `Side.rawValue`.
         public var sides: [Change]
+        /// For an item that was moved or deleted, its old place. Not in records from before there was an undo.
+        public var was: Place?
+        /// An added item that isn't new: it had been deleted from this browser, but not from the other.
+        public var again: Bool?
     }
 
     public var id: UUID
     public var date: Date
     public var firstSync: FirstSync?
+    /// The record of the run that this one took back.
+    public var undoOf: UUID?
     /// Everything the run changed, grouped by folder, folders in tree order.
     public var rows: [Row]
     /// Each folder's path in each browser (indexed by `Side.rawValue`): a root (`RootRef`), then folder titles.
@@ -49,6 +62,10 @@ public struct SyncRecord: Codable, Equatable, Identifiable, Sendable {
     /// One line for lists, such as "Added “Swift Forums” to Chrome" or "12 changes in Safari and Chrome".
     public var headline: String {
         if firstSync != nil { return "First sync" }
+        if undoOf != nil {
+            let item = rows.first.flatMap { r in r.sides.lazy.compactMap { $0.after ?? $0.before }.first }
+            return rows.count == 1 && item?.title.isEmpty == false ? "Undid the change to “\(item!.title)”" : "Undid \(rows.count.formatted()) \(rows.count == 1 ? "change" : "changes")"
+        }
         let touched = Side.allCases.filter { s in rows.contains { !$0.sides[s.rawValue].verbs.isEmpty } }
         let changes = touched.first.map { s in rows.map { $0.sides[s.rawValue] } } ?? []
         let verbs = Set(changes.map { c in [Op.Verb.create, .delete, .update, .move].first(where: c.verbs.contains) })
@@ -74,6 +91,7 @@ public struct SyncRecord: Codable, Equatable, Identifiable, Sendable {
         self.id = id
         self.date = date
         self.firstSync = firstSync
+        undoOf = plan.undid
         let trees = [safari, chrome]
         var idOf: [[String: String]] = [[:], [:]]
         for s in 0...1 { for (id, pair) in plan.pairOf[s] where !plan.twins[s].contains(id) { idOf[s][pair] = id } }
@@ -98,6 +116,21 @@ public struct SyncRecord: Codable, Equatable, Identifiable, Sendable {
             var titles: [String] = [], p = n.parent
             while let up = trees[s].nodes[p] { titles.insert(up.title, at: 0); p = up.parent }
             return [p] + titles
+        }
+
+        // Where what is deleted or moved was, in the browser that still has it there.
+        var places: [String: Place] = [:]
+        for s in 0...1 {
+            var previous: [String: String] = [:], following: [String: String] = [:], seen = Set<String>()
+            for (op, pair) in zip(plan.ops[s], plan.opPairs[s]) where op.verb == .delete || op.verb == .move {
+                guard places[pair] == nil, !plan.twins[s].contains(op.ref), let n = trees[s].nodes[op.ref] else { continue }
+                if seen.insert(n.parent).inserted {
+                    // An empty browser-owned folder is in no baseline, and a different pair in the next run.
+                    let kids = trees[s].children[n.parent]!.filter { !plan.twins[s].contains($0) && !(trees[s].nodes[$0]!.permanent && plan.targets[plan.pairOf[s][$0]!] == nil) }
+                    for (a, b) in zip(kids, kids.dropFirst()) { following[a] = plan.pairOf[s][b]; previous[b] = plan.pairOf[s][a] }
+                }
+                places[pair] = Place(folder: parentPair(n, s), previous: previous[op.ref], next: following[op.ref])
+            }
         }
 
         // Every op, folded into one row per pair.
@@ -128,7 +161,7 @@ public struct SyncRecord: Codable, Equatable, Identifiable, Sendable {
         // Tree order: the merged tree, with each deleted item put back right after the nearest earlier
         // sibling still in that folder (or first). Each folder's items are a linked list, so putting
         // thousands back stays cheap.
-        var head: [String: String] = [:], next: [String: String] = [:]
+        var head: [String: String] = [:], next: [String: String] = [:], back = Set<String>()
         for (p, list) in plan.order {
             head[p] = list.first
             for (a, b) in zip(list, list.dropFirst()) { next[a] = b }
@@ -141,6 +174,8 @@ public struct SyncRecord: Codable, Equatable, Identifiable, Sendable {
                     guard let pair = plan.pairOf[s][id], !plan.twins[s].contains(id) else { continue }
                     if let t = plan.targets[pair] {
                         if t.parent == p { last = pair }
+                    } else if !back.insert(pair).inserted {
+                        last = pair // Deleted from both browsers, by an undo, and put back for the first.
                     } else {
                         if let last { next[pair] = next[last]; next[last] = pair } else { next[pair] = head[p]; head[p] = pair }
                         last = pair
@@ -161,7 +196,8 @@ public struct SyncRecord: Codable, Equatable, Identifiable, Sendable {
         let rows = changes.map { pair, sides in
             let k = node(pair, 0) != nil ? 0 : 1
             let folder = plan.targets[pair]?.parent ?? node(pair, k).map { parentPair($0, k) } ?? RootRef.other
-            return Row(id: pair, kind: plan.targets[pair]?.kind ?? node(pair, k)?.kind ?? .bookmark, folder: folder, sides: sides)
+            return Row(id: pair, kind: plan.targets[pair]?.kind ?? node(pair, k)?.kind ?? .bookmark, folder: folder, sides: sides, was: places[pair],
+                       again: plan.targets[pair]?.known == true && sides.contains { $0.verbs.contains(.create) } ? true : nil)
         }
         .sorted { a, b in
             let x = (rank[a.folder] ?? .max, rank[a.id] ?? .max), y = (rank[b.folder] ?? .max, rank[b.id] ?? .max)

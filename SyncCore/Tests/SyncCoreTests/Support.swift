@@ -145,3 +145,38 @@ final class World {
     func safariID(_ title: String) -> String { try! safari.snapshot().tree.nodes.values.first { $0.title == title }!.id }
     func chromeID(_ title: String) -> String { chrome.tree.nodes.values.first { $0.title == title }!.id }
 }
+
+/// `FUZZ_SEEDS` sets how many. `FUZZ_FROM` starts at a later one, so a long run can be split over several processes.
+var fuzzSeeds: Range<Int> {
+    let env = ProcessInfo.processInfo.environment, from = Int(env["FUZZ_FROM"] ?? "") ?? 0
+    return from..<(from + (Int(env["FUZZ_SEEDS"] ?? "") ?? 150))
+}
+
+func randomEdits(_ t: FlatTree, _ g: inout RNG, count: Int, refusable: Bool, menu: Bool = false, alike: Bool = false, run: ([Op]) throws -> FlatTree) rethrows {
+    var t = t
+    for _ in 0..<count {
+        let ids = t.nodes.keys.filter { !t.nodes[$0]!.permanent }.sorted()
+        let folders = RootRef.all + (menu ? t.nodes.keys.sorted() : ids).filter { t.nodes[$0]!.kind == .folder }
+        let p = folders.randomElement(using: &g)!, after = ([nil] + (t.children[p] ?? []).map { $0 as String? }).randomElement(using: &g)!
+        let n = Int.random(in: 0..<40, using: &g)
+        let pick = ids.randomElement(using: &g)
+        /// Nothing in the folder looks like this already, unless `alike`.
+        func free(_ title: String, in folder: String) -> Bool { alike || !t.children[folder]!.contains { t.nodes[$0]!.title == title } }
+        switch Int.random(in: 0..<10, using: &g) {
+        case 0..<3: if free("b\(n)", in: p) { t = try run([Op(verb: .create, ref: "new:q", kind: .bookmark, parent: p, after: after, title: "b\(n)", url: refusable && n < 3 ? "bad:x" : "https://s\(n).example")]) }
+        case 3: if free("f\(n % 6)", in: p) { t = try run([Op(verb: .create, ref: "new:q", kind: .folder, parent: p, after: after, title: "f\(n % 6)")]) }
+        case 4, 5: if let x = pick, free("e\(n)", in: t.nodes[x]!.parent) { let k = t.nodes[x]!.kind; t = try run([Op(verb: .update, ref: x, kind: k, title: "e\(n)", url: k == .folder ? nil : "https://e\(n).example/")]) }
+        case 6, 7:
+            guard let x = pick, after != x, t.nodes[x]!.parent == p || free(t.nodes[x]!.title, in: p) else { continue }
+            var up = p, bad = false
+            while let m = t.nodes[up] { if up == x { bad = true }; up = m.parent }
+            if !bad { t = try run([Op(verb: .move, ref: x, kind: t.nodes[x]!.kind, parent: p, after: after)]) }
+        default:
+            guard let x = pick else { continue }
+            var all: [String] = []
+            func go(_ i: String) { all.append(i); (t.children[i] ?? []).forEach(go) }
+            go(x)
+            t = try run(all.reversed().map { Op(verb: .delete, ref: $0, kind: t.nodes[$0]!.kind) })
+        }
+    }
+}

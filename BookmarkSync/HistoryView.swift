@@ -79,8 +79,11 @@ extension SyncRecord.Row {
         return change.after ?? change.before ?? sides[changed.other.rawValue].after
     }
     var title: String { item.flatMap { $0.title.isEmpty ? nil : $0.title } ?? "Untitled" }
-    /// "Added to Safari"
-    var sentence: String { Tone.sentence(sides[changed.rawValue], changed) }
+    /// "Added to Safari", or for an undo "Deleted from Safari and Chrome"
+    var sentence: String {
+        let both = sides[0].verbs == sides[1].verbs && Tone(sides[0]) == Tone(sides[1])
+        return Tone.sentence(sides[changed.rawValue], changed) + (both ? " and \(changed.other.name)" : "")
+    }
 
     func matches(_ text: String) -> Bool {
         // The same item usually shows up on both sides, before and after: look at each version once.
@@ -100,6 +103,9 @@ struct DiffView: View {
     let record: SyncRecord
     /// Shows only the rows that match, if not empty.
     let filter: String
+    @ObservedObject var sync: SyncController
+    /// What can still be taken back.
+    @State private var undo: Undo.Outcome?
 
     private struct FolderGroup: Identifiable {
         let id: String
@@ -118,14 +124,13 @@ struct DiffView: View {
                         ForEach(groups) { group in
                             FolderHeader(paths: record.folders[group.folder] ?? [[], []])
                             ForEach(group.rows) { row in
-                                Columns { side in DiffCell(change: row.sides[side.rawValue], kind: row.kind, side: side) }
+                                DiffRow(row: row, undo: undo?.rows.contains(row.id) == true && sync.canSyncNow ? { takeBack(row) } : nil)
                                 Divider().opacity(0.6)
                             }
                         }
                     }
                     .padding(.top, 10)
                 }
-                .id(record.id)
             }
         }
         .topBar {
@@ -136,7 +141,48 @@ struct DiffView: View {
         }
         .navigationTitle(record.headline)
         .navigationSubtitle(subtitle)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Undo Sync…", systemImage: "arrow.uturn.backward", action: takeBackAll)
+                    .help(undo?.rows.isEmpty == false ? "Take back what this sync did, in both browsers" : "Nothing in this sync can be taken back")
+                    .disabled(undo?.rows.isEmpty != false || !sync.canSyncNow)
+            }
+        }
+        .task(id: Moment(record: record.id, sync: sync.lastSync)) {
+            let found = await sync.outcome(of: Undo(record))
+            if !Task.isCancelled { undo = found }
+        }
     }
+
+    /// When to look again at what can be taken back.
+    private struct Moment: Equatable { let record: UUID, sync: Date? }
+
+    private func takeBackAll() {
+        Task {
+            guard let all = await sync.outcome(of: Undo(record)), !all.rows.isEmpty else { return }
+            let other = all.rows.count - all.deleted - all.restored, left = record.rows.count - all.rows.count
+            let text = [
+                all.deleted > 0 ? "\(Self.bookmarks(all.deleted)) that it added will be deleted." : nil,
+                all.restored > 0 ? "\(Self.bookmarks(all.restored)) that it deleted will be put back." : nil,
+                other > 0 ? "\(other.formatted()) \(other == 1 ? "other change" : "other changes") will be taken back." : nil,
+                left > 0 ? "\(left.formatted()) \(left == 1 ? "change stays, as it was" : "changes stay, as they were") changed again since, or can't be taken back." : nil,
+                "This happens in both browsers. They are backed up first.",
+            ].compactMap { $0 }.joined(separator: " ")
+            confirm("Undo this sync?", text, "Undo Sync", deletes: all.deleted > 0) { sync.undo(Undo(record)) }
+        }
+    }
+
+    private func takeBack(_ row: SyncRecord.Row) {
+        Task {
+            let one = Undo(record, rows: [row.id])
+            guard let out = await sync.outcome(of: one), !out.rows.isEmpty else { return }
+            guard out.deleted > 0 else { return sync.undo(one) } // Easy to take back in turn.
+            confirm("Delete \(out.deleted == 1 && row.kind == .bookmark ? "“\(row.title)”" : Self.bookmarks(out.deleted)) from both browsers?",
+                    "This takes back that \(out.deleted == 1 ? "it was" : "they were") added. Both browsers are backed up first.", "Delete", deletes: true) { sync.undo(one) }
+        }
+    }
+
+    private static func bookmarks(_ n: Int) -> String { n == 1 ? "1 bookmark" : "\(n.formatted()) bookmarks" }
 
     private var subtitle: String {
         let when = record.date.formatted(date: .complete, time: .shortened)
@@ -156,6 +202,41 @@ struct DiffView: View {
             if out.last?.folder == row.folder { out[out.count - 1].rows.append(row) } else { out.append(FolderGroup(id: "\(out.count) \(row.folder)", folder: row.folder, rows: [row])) }
         }
         return out
+    }
+}
+
+/// One changed item in both browsers, with a way back.
+private struct DiffRow: View {
+    let row: SyncRecord.Row
+    /// `nil` if it can't be taken back.
+    let undo: (() -> Void)?
+    @State private var hovering = false
+
+    var body: some View {
+        Columns { side in DiffCell(change: row.sides[side.rawValue], kind: row.kind, side: side) }
+            .overlay(alignment: .trailing) {
+                if hovering, let undo {
+                    Button(name, systemImage: "arrow.uturn.backward", action: undo)
+                        .help(help)
+                        .controlSize(.small)
+                        .background(.background, in: Capsule())
+                        .padding(.trailing, 10)
+                }
+            }
+            .onHover { hovering = $0 }
+            .contextMenu { if let undo { Button(name, action: undo) } }
+            .accessibilityActions { if let undo { Button(name, action: undo) } }
+    }
+
+    private var tone: Tone { Tone(row.sides[row.changed.rawValue]) }
+    private var name: String { tone == .deleted ? "Restore" : tone == .added ? "Undo…" : "Undo" }
+    private var help: String {
+        switch tone {
+        case .deleted: "Put it back in both browsers"
+        case .added: "Delete it from both browsers"
+        case .moved: "Move it back in both browsers"
+        default: "Change it back in both browsers"
+        }
     }
 }
 

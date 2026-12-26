@@ -76,13 +76,15 @@ private final class Browser {
 private final class Mac {
     let browsers = [Browser(), Browser()]
     var base = Baseline()
-    @discardableResult func sync() -> Bool {
+    var record: SyncRecord?
+    @discardableResult func sync(undo: [Undo] = []) -> Bool {
         let trees = browsers.map(\.chrome.tree)
-        let plan = Merger.merge(base: base, safari: trees[0], chrome: trees[1], options: .init(firstSync: base.isEmpty ? .merge : nil))
+        let plan = Merger.merge(base: base, safari: trees[0], chrome: trees[1], options: .init(firstSync: base.isEmpty ? .merge : nil, undo: undo))
         let results = (0...1).map { browsers[$0].chrome.apply(plan.ops[$0]) }
         XCTAssertTrue(results.joined().allSatisfy(\.ok), "refused: \(results.joined().compactMap(\.error))")
         let record = SyncRecord(plan: plan, safari: trees[0], chrome: trees[1], results: results)
         XCTAssertEqual(Set(record.rows.map(\.id)), Set(plan.opPairs.joined()))
+        self.record = record
         base = Merger.nextBaseline(plan: plan, results: results, chromeInstance: nil)
         return plan.isEmpty
     }
@@ -221,16 +223,39 @@ final class TwoMacsTests: XCTestCase {
         }
     }
 
+    /// Taking a sync back on one Mac reaches the other as edits by a user, which it must not answer.
+    func testUndoOnOneMac() {
+        start(["a", "b", "c"])
+        func all() -> [[String]] { (0...1).flatMap { m in Side.allCases.map { s in tree(s, mac: m).children[RootRef.bar]!.map { tree(s, mac: m).nodes[$0]!.title } } } }
+        let was = all()
+        XCTAssertEqual(was, Array(repeating: ["c", "b", "a"], count: 4))
+        XCTAssertTrue(edit(.chrome, Op(verb: .delete, ref: ids("b", .chrome)[0], kind: .bookmark)).ok)
+        macs[0].sync()
+        let deleted = macs[0].record!
+        settle()
+        XCTAssertEqual(all(), Array(repeating: ["c", "a"], count: 4))
+        macs[0].sync(undo: [Undo(deleted)])
+        settle()
+        XCTAssertEqual(all(), was)
+
+        add("d", on: .safari)
+        macs[0].sync()
+        let added = macs[0].record!
+        settle()
+        XCTAssertEqual(all().map(\.count), [4, 4, 4, 4])
+        macs[0].sync(undo: [Undo(added)])
+        settle()
+        XCTAssertEqual(all(), was)
+    }
+
     /// Random edits on both Macs. In the end nothing may be left to do, both browsers must have the same
     /// bookmarks in the same folders, and not a growing pile. Half of the seeds make one edit at a time. The
     /// others make several at once, with the clouds and the app running in any order. About 1 in 500 of those,
     /// and 1 in 3000 of the first, goes on moving the same few things forever, such as two folders of the
     /// same name, each into the other. That is let through, but nothing may be lost or multiply.
     func testFuzzTwoMacs() throws {
-        let env = ProcessInfo.processInfo.environment, from = Int(env["FUZZ_FROM"] ?? "") ?? 0
-        let count = Int(env["FUZZ_SEEDS"] ?? "") ?? 150
         var restless: [Int] = []
-        for seed in from..<(from + count) {
+        for seed in fuzzSeeds {
             var g = RNG(s: UInt64(seed))
             start(["a", "b", "c", "d"])
             let calm = seed % 2 == 0 // One edit at a time, as in real life.
@@ -245,7 +270,7 @@ final class TwoMacsTests: XCTestCase {
                 }
             }
         }
-        XCTAssertLessThanOrEqual(restless.count, 1 + count / 100, "never settled: seeds \(restless)")
+        XCTAssertLessThanOrEqual(restless.count, 1 + fuzzSeeds.count / 100, "never settled: seeds \(restless)")
     }
 
     private func edit(_ g: inout RNG) {

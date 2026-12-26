@@ -9,8 +9,10 @@ public struct MergeOptions: Sendable {
     public var firstSync: FirstSync?
     /// Recreate things missing from one browser instead of deleting them from the other.
     public var restoreDeletions = false
-    public init(prefer: Side = .safari, firstSync: FirstSync? = nil, restoreDeletions: Bool = false) {
-        self.prefer = prefer; self.firstSync = firstSync; self.restoreDeletions = restoreDeletions
+    /// Take back what earlier runs did, one after the other, after merging whatever is new.
+    public var undo: [Undo] = []
+    public init(prefer: Side = .safari, firstSync: FirstSync? = nil, restoreDeletions: Bool = false, undo: [Undo] = []) {
+        self.prefer = prefer; self.firstSync = firstSync; self.restoreDeletions = restoreDeletions; self.undo = undo
         if firstSync == .keepSafari { self.prefer = .safari }
         if firstSync == .keepChrome { self.prefer = .chrome }
     }
@@ -23,6 +25,8 @@ public struct MergePlan: Sendable {
         var nodes: [FlatNode?]
         var want: [SideInfo]     // `id` unused here
         var include: [Bool]
+        /// It was in both browsers before.
+        var known = false
     }
     public internal(set) var ops: [[Op]] = [[], []]
     /// For each op, the pair it belongs to.
@@ -40,9 +44,15 @@ public struct MergePlan: Sendable {
     var oldOrder: [[String: [String]]] = [[:], [:]]
     /// Pairs being deleted, with the baseline entry to keep if that fails.
     var dropped: [String: Entry] = [:]
+    /// The earlier run that this one takes back, and the pairs it deletes for that.
+    var undid: UUID?
+    var undone = Set<String>()
 
     public var isEmpty: Bool { ops[0].isEmpty && ops[1].isEmpty }
-    public func deletions(on side: Side) -> Int { ops[side.rawValue].lazy.filter { $0.verb == .delete && $0.kind == .bookmark }.count }
+    /// Bookmarks to be deleted from a browser, except those the user asked for by taking back a sync.
+    public func deletions(on side: Side) -> [Op] {
+        zip(ops[side.rawValue], opPairs[side.rawValue]).filter { $0.verb == .delete && $0.kind == .bookmark && !undone.contains($1) }.map(\.0)
+    }
     public func count(_ verb: Op.Verb, on side: Side) -> Int { ops[side.rawValue].lazy.filter { $0.verb == verb }.count }
 }
 
@@ -125,9 +135,10 @@ public enum Merger {
             let u = resolve(n[0]?.url, n[1]?.url, e?.sides[0]?.url, e?.sides[1]?.url, known: e?.sides[0] != nil && e?.sides[1] != nil, pref: pref) { urlKey($0) == urlKey($1) }
             plan.targets[pair] = .init(kind: (n[0] ?? n[1])!.kind, parent: parent[pair]!, nodes: n,
                                        want: [SideInfo(id: "", title: t.0 ?? "", url: u.0), SideInfo(id: "", title: t.1 ?? "", url: u.1)],
-                                       include: include[pair]!)
+                                       include: include[pair]!, known: e != nil)
         }
-        for (pair, n) in nodes where !keep.contains(pair) {
+        func drop(_ pair: String) {
+            let n = nodes[pair]!
             // Without an entry, this is something the user's first sync replaces. If deleting it fails, it
             // must look deleted from the other browser next time, not newly added to this one.
             let left = (n[0] ?? n[1])!
@@ -135,6 +146,7 @@ public enum Merger {
             for s in 0...1 { if let n = n[s] { e.sides[s]?.id = n.id } } // Matched by content, it has a new one.
             plan.dropped[pair] = e
         }
+        for pair in nodes.keys where !keep.contains(pair) { drop(pair) }
 
         // 3. Sibling order.
         var members: [String: Set<String>] = [:]
@@ -145,6 +157,42 @@ public enum Merger {
             let lists = (0...1).map { s in (idOf[s][p].flatMap { trees[s].children[$0] } ?? []).filter { !twins[s].contains($0) }.map { pairOf[s][$0]! }.filter(set.contains) }
             for s in 0...1 { plan.oldOrder[s][p] = lists[s] }
             plan.order[p] = mergeOrder(lists, base: base.order[p] ?? [], all: set, pref: pref)
+        }
+
+        // 4. What the user takes back, in both browsers.
+        if !options.undo.isEmpty {
+            var now = Baseline()
+            for (pair, t) in plan.targets { now.entries[pair] = Entry(kind: t.kind, parent: t.parent, sides: (0...1).map { t.nodes[$0] != nil || t.include[$0] ? t.want[$0] : nil }) }
+            now.order = plan.order
+            var spare: [String: Entry] = [:]
+            for (pair, n) in nodes where plan.targets[pair] == nil {
+                guard let own = n[0] ?? n[1], own.permanent else { continue }
+                let side = SideInfo(id: "", title: own.title)
+                spare[pair] = Entry(kind: .folder, parent: parent[pair]!, sides: [side, side])
+            }
+            var touched = Set<String>()
+            for undo in options.undo {
+                let out = undo.outcome(on: now, spare: spare)
+                now.entries = out.entries
+                now.order = out.order
+                touched.formUnion(out.touched)
+                if !out.rows.isEmpty { plan.undid = undo.record.id }
+            }
+            for pair in touched {
+                guard let e = now.entries[pair] else {
+                    plan.targets[pair] = nil
+                    if nodes[pair] != nil { plan.undone.insert(pair); drop(pair) }
+                    continue
+                }
+                if plan.targets[pair] == nil {
+                    plan.targets[pair] = .init(kind: e.kind, parent: e.parent, nodes: nodes[pair] ?? [nil, nil], want: e.sides.map { $0! }, include: [true, true])
+                    plan.dropped[pair] = nil
+                } else {
+                    plan.targets[pair]!.parent = e.parent
+                    for s in 0...1 { if let side = e.sides[s] { plan.targets[pair]!.want[s] = side } }
+                }
+            }
+            plan.order = now.order
         }
 
         for s in 0...1 { generateOps(side: s, tree: trees[s], pairOf: pairOf[s], plan: &plan) }
@@ -230,7 +278,7 @@ public enum Merger {
             copies[s] = copies[s].filter { out.entries[$1.pair] != nil }
         }
         if copies.contains(where: { !$0.isEmpty }) { out.copies = copies }
-        if !uncreated.isEmpty { out.uncopied = (0...1).map { s in Set(uncreated.compactMap { plan.targets[$0]?.nodes[s]?.id }) } }
+        if !uncreated.isEmpty { out.uncopied = (0...1).map { s in Set(uncreated.compactMap { plan.targets[$0]?.nodes[s]?.id ?? stored[s][$0]?.id }) } }
         return out
     }
 
@@ -607,7 +655,7 @@ public enum Merger {
 }
 
 /// `normalizedURL`, remembered: matching compares the same URLs many times, and parsing them is slow.
-private final class URLKey {
+final class URLKey {
     private var memo: [String: String] = [:]
     func callAsFunction(_ raw: String?) -> String? {
         guard let raw else { return nil }

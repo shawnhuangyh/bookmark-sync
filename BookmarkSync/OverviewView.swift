@@ -294,7 +294,7 @@ private struct StartChoices: View {
         guard let side else { return sync.firstSync(mode) }
         let n = previews[mode]?.counts[side.rawValue][.delete] ?? 0
         let deleted = n == 0 ? "Nothing needs to be deleted." : "\(n.formatted()) \(n == 1 ? "item that is" : "items that are") only in \(side.name) will be deleted."
-        confirmDeletion("Make \(side.name) match \(side.other.name)?", "\(deleted) Both browsers are backed up first.", "Make \(side.name) Match") { sync.firstSync(mode) }
+        confirm("Make \(side.name) match \(side.other.name)?", "\(deleted) Both browsers are backed up first.", "Make \(side.name) Match") { sync.firstSync(mode) }
     }
 }
 
@@ -324,7 +324,7 @@ private struct Missing: View {
             HStack {
                 Spacer()
                 Button("Delete from \(side.other.name)…", role: .destructive) {
-                    confirmDeletion("Delete \(items.count.formatted()) bookmarks from \(side.other.name)?", "They disappeared from \(side.name). \(side.other.name) is backed up first.", "Delete") {
+                    confirm("Delete \(items.count.formatted()) bookmarks from \(side.other.name)?", "They disappeared from \(side.name). \(side.other.name) is backed up first.", "Delete") {
                         sync.approveDeletions(from: side, count: items.count)
                     }
                 }
@@ -337,17 +337,19 @@ private struct Missing: View {
     }
 }
 
-/// Asks before something that deletes bookmarks. Cancel is the default button.
+/// Asks first. If it deletes bookmarks, Cancel is the default button.
 @MainActor
-private func confirmDeletion(_ title: String, _ detail: String, _ action: String, then go: @escaping @MainActor () -> Void) {
+func confirm(_ title: String, _ detail: String, _ action: String, deletes: Bool = true, then go: @escaping @MainActor () -> Void) {
     let alert = NSAlert()
-    alert.alertStyle = .warning
+    alert.alertStyle = deletes ? .warning : .informational
     alert.messageText = title
     alert.informativeText = detail
-    let button = alert.addButton(withTitle: action)
-    button.hasDestructiveAction = true
-    button.keyEquivalent = ""
-    alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
+    let button = alert.addButton(withTitle: action), cancel = alert.addButton(withTitle: "Cancel")
+    if deletes {
+        button.hasDestructiveAction = true
+        button.keyEquivalent = ""
+        cancel.keyEquivalent = "\r"
+    }
     guard let window = NSApp.keyWindow ?? NSApp.mainWindow else {
         if alert.runModal() == .alertFirstButtonReturn { go() }
         return
